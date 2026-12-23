@@ -1,7 +1,7 @@
 # SwiftFormat configuration
 # https://github.com/nicklockwood/SwiftFormat
 
---swiftversion 5.9
+--swiftversion 6.2
 --exclude .build,.swiftpm,DerivedData,MenuStat.app
 
 # Formatting
@@ -66,4 +66,4 @@
 --enable preferKeyPath
 --enable wrapMultilineStatementBraces
 
---disable wrapEnumCases
+--disable wrapEnumCases,environmentEntry,modifierOrder

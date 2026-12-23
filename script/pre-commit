@@ -6,28 +6,37 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-# Only run when Swift files are staged.
-STAGED_SWIFT=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.swift$' || true)
-if [ -z "$STAGED_SWIFT" ]; then
-    exit 0
-fi
-
-echo "▶ pre-commit: formatting + linting staged Swift files"
-
-if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then
-    echo "✗ swiftformat / swiftlint missing. Run: make install-tools" >&2
-    exit 1
-fi
-
-# Format and re-stage anything that changed.
-swiftformat $STAGED_SWIFT --quiet
-for file in $STAGED_SWIFT; do
-    if [ -f "$file" ]; then
-        git add "$file"
+git diff --cached --name-only --diff-filter=ACMRT -z -- \
+    Package.swift ':(glob)Sources/**/*.swift' ':(glob)Tests/**/*.swift' | (
+    if ! IFS= read -r -d '' first_file; then
+        exit 0
     fi
-done
 
-# Lint (strict — any warning fails the commit).
-swiftlint lint --quiet --strict -- $STAGED_SWIFT
+    if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then
+        echo "pre-commit: swiftformat and swiftlint are required. Run make install-tools." >&2
+        exit 1
+    fi
 
-echo "✓ pre-commit passed"
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+
+    # Export only indexed versions of staged Swift files and available configs.
+    {
+        printf '%s\0' "$first_file"
+        cat
+        git ls-files -z -- .swiftformat .swiftlint.yml
+    } | git checkout-index --stdin -z --prefix="$tmp/"
+
+    cd "$tmp"
+    status=0
+    if ! swiftformat --lint --cache ignore .; then
+        echo "pre-commit: formatting failed. Run make format and re-stage your changes." >&2
+        status=1
+    fi
+    if ! swiftlint lint --quiet --strict --no-cache; then
+        echo "pre-commit: lint failed. Run make lint, fix the reported issues, and re-stage your changes." >&2
+        status=1
+    fi
+
+    exit "$status"
+)

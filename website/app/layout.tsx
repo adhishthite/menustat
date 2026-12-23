@@ -18,13 +18,18 @@ const mono = JetBrains_Mono({
   display: "swap"
 });
 
+const siteUrl = "https://menustat.adhishthite.vercel.app";
+const title = "MenuStat | Apple Silicon menu-bar monitor";
+
 export const metadata: Metadata = {
-  title: "MenuStat — Watch your Mac think",
+  title,
   description:
-    "A native macOS menu-bar monitor for Apple Silicon. CPU, unified memory, GPU, memory pressure, and fan RPM — read straight off the silicon, drawn in one panel. No dock icon. No window.",
-  metadataBase: new URL("https://menustat.app"),
+    "Monitor CPU, unified memory, GPU, kernel memory pressure, and fan RPM from the menu bar or terminal. Requires Apple Silicon and macOS 26 or later.",
+  metadataBase: new URL(siteUrl),
+  alternates: { canonical: "/" },
   openGraph: {
-    title: "MenuStat — Watch your Mac think",
+    title,
+    url: "/",
     description:
       "CPU, memory, GPU, pressure, and fans in a fast native macOS menu-bar panel. Built for Apple Silicon.",
     images: ["/menustat-panel.png"]

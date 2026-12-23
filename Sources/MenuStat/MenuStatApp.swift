@@ -1,42 +1,33 @@
 import AppKit
-import Combine
 import MenuStatCore
-import OSLog
-import ServiceManagement
-import SwiftUI
+import Observation
 
-private var retainedAppDelegate: MenuStatAppDelegate?
-
-enum PanelLayout {
-    static let panelSize = NSSize(width: 720, height: 820)
-    static let outerPadding: CGFloat = 6
-
-    static var contentSize: CGSize {
-        CGSize(
-            width: panelSize.width - outerPadding * 2,
-            height: panelSize.height - outerPadding * 2
-        )
-    }
-}
+@MainActor private var retainedAppDelegate: MenuStatAppDelegate?
 
 @main
+@MainActor
 struct MenuStatApp {
     static func main() {
-        if CommandLine.arguments.contains("--probe-fans") {
-            let fans = SMCFanReader().readFans()
-            print("status=\(fans.statusTitle)")
-            print("source=\(fans.source)")
-            print("speeds=\(fans.speeds)")
-            print("minSpeeds=\(fans.minSpeeds)")
-            print("maxSpeeds=\(fans.maxSpeeds)")
-            print("rangePercent=\(fans.percentTitle)")
-            print("detail=\(fans.detail)")
-            print("attemptedKeys=\(fans.attemptedKeys.joined(separator: ","))")
-            exit(0)
+        guard HardwareSupport.isAppleSiliconMac else {
+            showAlertAndQuit(
+                title: HardwareSupport.unsupportedTitle,
+                message: HardwareSupport.unsupportedMessage,
+                style: .critical,
+                exitCode: 1
+            )
         }
 
-        guard HardwareSupport.isAppleSiliconMac else {
-            showUnsupportedAlertAndQuit()
+        if let other = SingleInstance.otherInstance(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            currentProcessIdentifier: getpid(),
+            running: SingleInstance.runningApplications
+        ) {
+            showAlertAndQuit(
+                title: "MenuStat is already running",
+                message: "Quit the running copy first. It is at \(other.bundlePath ?? "an unknown location").",
+                style: .warning,
+                exitCode: 0
+            )
         }
 
         let app = NSApplication.shared
@@ -48,53 +39,54 @@ struct MenuStatApp {
     }
 }
 
-private func showUnsupportedAlertAndQuit() -> Never {
+/// For a condition that stops the launch.
+@MainActor
+private func showAlertAndQuit(title: String, message: String, style: NSAlert.Style, exitCode: Int32) -> Never {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     app.activate(ignoringOtherApps: true)
 
     let alert = NSAlert()
-    alert.messageText = HardwareSupport.unsupportedTitle
-    alert.informativeText = HardwareSupport.unsupportedMessage
-    alert.alertStyle = .critical
+    alert.messageText = title
+    alert.informativeText = message
+    alert.alertStyle = style
     alert.addButton(withTitle: "Quit")
     alert.runModal()
 
-    app.terminate(nil)
-    exit(1)
+    exit(exitCode)
 }
 
+@MainActor
 final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private static let samplingLogger = Logger(subsystem: "com.adhishthite.MenuStat", category: "sampling")
+    private static let topAppCount = 5
 
-    private let sampler = SystemSampler()
-    private let samplingQueue = DispatchQueue(label: "com.adhishthite.MenuStat.sampling", qos: .utility)
     private let displayPreferences = DisplayPreferences.shared
-    private var snapshot = SystemSnapshot.empty
+    private let store = MenuStatStore(telemetry: TelemetryActor(), preferences: .shared)
+    private let launchAtLogin = LaunchAtLoginController()
+    private lazy var panelController = StatusPanelController(store: store, launchAtLogin: launchAtLogin)
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
-    private var panel: MenuStatStatusPanel?
-    private var hostingController: NSHostingController<MenuStatPanelRoot>?
-    private var refreshTimer: Timer?
-    private var localEventMonitor: Any?
-    private var globalEventMonitor: Any?
-    private var preferencesCancellable: AnyCancellable?
-    private var isPanelVisible = false
-    private var shouldClosePanelFromStatusItemClick = false
-    private var isSampling = false
-    private var pendingSampleIncludesAppUsage = false
-    private var pendingSampleNeedsFreshAppUsage = false
-    private let panelGap: CGFloat = -8
+    /// Menu rows that change while the menu is open.
+    private var readingItems: [(metric: MetricKind, item: NSMenuItem)] = []
+    private var topAppItems: [NSMenuItem] = []
+    private var displayedMetric: MetricKind?
+    private var observationTasks: [Task<Void, Never>] = []
+
+    /// A right click, or the Control+click that stands for it.
+    static func isMenuClick(type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags) -> Bool {
+        type == .rightMouseUp || (type == .leftMouseUp && modifiers.contains(.control))
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.isVisible = true
-        item.button?.title = "▍MS"
-        item.button?.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+        item.button?.font = MenuBarLabel.font
+        item.button?.imagePosition = .imageLeading
+        item.button?.imageHugsTitle = true
+        item.button?.alignment = .center
         item.button?.isEnabled = true
-        item.button?.toolTip = "MenuStat"
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -105,58 +97,48 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
         statusItem = item
         statusMenu = menu
+        updateStatusItemTitle()
+        updateStatusItemToolTip()
 
-        scheduleRefreshTimer()
-
-        setupPanel()
-        installPanelEventMonitors()
-        preferencesCancellable = displayPreferences.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.scheduleRefreshTimer()
-                self?.refreshStatusItem()
-                if self?.isPanelVisible == true {
-                    self?.refreshPanel()
-                }
-            }
-        }
-        refreshSnapshot(includeAppUsage: false, freshAppUsage: false)
+        observeSleepAndWake()
+        observeStore()
+        store.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-        removePanelEventMonitors()
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        rebuildStatusMenu()
+        for task in observationTasks {
+            task.cancel()
+        }
+        observationTasks = []
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        panelController.hide()
+        store.stop()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         rebuildStatusMenu()
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        store.setMenuOpen(true)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        store.setMenuOpen(false)
+    }
+
     @objc
     func statusItemClicked(_ sender: Any?) {
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            shouldClosePanelFromStatusItemClick = false
+        if let event = NSApp.currentEvent, Self.isMenuClick(type: event.type, modifiers: event.modifierFlags) {
             showStatusMenu()
             return
         }
-
-        if shouldClosePanelFromStatusItemClick || panel?.isVisible == true {
-            shouldClosePanelFromStatusItemClick = false
-            hidePanel()
-            return
-        }
-
-        shouldClosePanelFromStatusItemClick = false
-        showPanel()
+        panelController.toggle(relativeTo: statusItem?.button)
     }
 
     @objc
     func openDetails(_ sender: Any?) {
-        showPanel()
+        panelController.show(relativeTo: statusItem?.button)
     }
 
     @objc
@@ -165,25 +147,25 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
         let alert = NSAlert()
         alert.messageText = "MenuStat"
-        let description = "Apple Silicon system monitor for CPU, memory, pressure, fans, and top-consuming apps."
+        let description = "Apple Silicon system monitor for CPU, memory, GPU, pressure, fans, and top-consuming apps."
         alert.informativeText = "\(versionDisplay)\n\(copyrightText)\n\n\(description)"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "OK")
         alert.runModal()
+        panelController.returnFocusIfUnloaded()
     }
 
     @objc
     func toggleLaunchAtLogin(_ sender: Any?) {
-        do {
-            if isLaunchAtLoginEnabled() {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            showLaunchAtLoginError(error)
+        launchAtLogin.setRegistered(!launchAtLogin.isRegistered)
+        if let message = launchAtLogin.errorMessage {
+            showLaunchAtLoginError(message)
         }
-        rebuildStatusMenu()
+    }
+
+    @objc
+    func openLoginItems(_ sender: Any?) {
+        launchAtLogin.openLoginItems()
     }
 
     @objc
@@ -192,8 +174,6 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
               let interval = RefreshInterval(rawValue: rawValue)
         else { return }
         displayPreferences.refreshInterval = interval
-        scheduleRefreshTimer()
-        rebuildStatusMenu()
     }
 
     @objc
@@ -202,8 +182,6 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
               let rows = TopAppRowCount(rawValue: rawValue)
         else { return }
         displayPreferences.topAppRows = rows
-        refreshPanel()
-        rebuildStatusMenu()
     }
 
     @objc
@@ -211,9 +189,7 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard let rawValue = sender.representedObject as? String,
               let metric = MetricKind(rawValue: rawValue)
         else { return }
-        displayPreferences.primaryMetric = metric
-        refreshStatusItem()
-        rebuildStatusMenu()
+        displayPreferences.setPrimaryMetric(metric)
     }
 
     @objc
@@ -222,8 +198,6 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
               let metric = MetricKind(rawValue: rawValue)
         else { return }
         displayPreferences.setVisible(!displayPreferences.isVisible(metric), for: metric)
-        refreshPanel()
-        rebuildStatusMenu()
     }
 
     @objc
@@ -231,118 +205,85 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         NSApp.terminate(nil)
     }
 
-    private func showPanel() {
-        guard let panel else { return }
-        isPanelVisible = true
-        refreshPanel()
-        let frame = panelFrame()
-        panel.setFrame(frame, display: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.orderFrontRegardless()
-        refreshSnapshotSoon(includeAppUsage: true, freshAppUsage: true)
-    }
-
-    private func hidePanel() {
-        isPanelVisible = false
-        refreshPanel()
-        panel?.orderOut(nil)
-    }
-
     private func showStatusMenu() {
         guard let menu = statusMenu, let button = statusItem?.button else { return }
+        // The menu must not open over the panel.
+        panelController.hide()
+        // The menu is built before `menuWillOpen`, so old readings must be gone now.
+        store.expireStaleMetrics()
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
-        refreshSnapshotSoon(includeAppUsage: true, freshAppUsage: true)
+        panelController.returnFocusIfUnloaded()
     }
 
-    private func refreshSnapshotSoon(includeAppUsage: Bool, freshAppUsage: Bool = false) {
-        DispatchQueue.main.async { [weak self] in
-            self?.refreshSnapshot(includeAppUsage: includeAppUsage, freshAppUsage: freshAppUsage)
+    private func updateStatusItemTitle() {
+        guard let button = statusItem?.button else { return }
+        let metric = displayPreferences.primaryMetric
+        let title = store.menuBarTitle
+        if displayedMetric != metric {
+            displayedMetric = metric
+            button.image = MenuBarLabel.symbolImage(for: metric)
+        }
+        if button.title != title {
+            button.title = title
         }
     }
 
-    private func scheduleRefreshTimer() {
-        let interval = displayPreferences.refreshInterval.rawValue
-        if refreshTimer?.timeInterval == interval {
-            return
+    private func updateStatusItemToolTip() {
+        guard let button = statusItem?.button else { return }
+        let toolTip = store.menuBarToolTip
+        if button.toolTip != toolTip {
+            button.toolTip = toolTip
+            button.setAccessibilityLabel(toolTip)
         }
-
-        refreshTimer?.invalidate()
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            refreshSnapshot(includeAppUsage: isPanelVisible, freshAppUsage: false)
-        }
-        refreshTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func refreshSnapshot(includeAppUsage: Bool, freshAppUsage: Bool) {
-        // Keep one sampler call in flight. Hidden-panel ticks can drop; app-usage requests coalesce into one follow-up.
-        if isSampling {
-            pendingSampleIncludesAppUsage = pendingSampleIncludesAppUsage || includeAppUsage
-            pendingSampleNeedsFreshAppUsage = pendingSampleNeedsFreshAppUsage || freshAppUsage
-            return
-        }
-
-        isSampling = true
-        samplingQueue.async { [weak self] in
-            guard let self else { return }
-            let startedAt = DispatchTime.now().uptimeNanoseconds
-            if freshAppUsage {
-                sampler.refreshProcessUsageBaseline()
-                Thread.sleep(forTimeInterval: 0.25)
-            }
-            let nextSnapshot = sampler.sample(includeAppUsage: includeAppUsage)
-            let durationMs = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000
-            Self.samplingLogger.debug(
-                """
-                sample includeAppUsage=\(includeAppUsage, privacy: .public) \
-                freshAppUsage=\(freshAppUsage, privacy: .public) \
-                durationMs=\(durationMs, privacy: .public)
-                """
-            )
-
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                snapshot = nextSnapshot
-                isSampling = false
-                refreshStatusItem()
-                if isPanelVisible {
-                    refreshPanel()
+    private func observeStore() {
+        observationTasks = [
+            Task { [weak self, store] in
+                for await _ in Observations({ (store.preferences.primaryMetric, store.menuBarTitle) }) {
+                    self?.updateStatusItemTitle()
                 }
-
-                let shouldRunPendingSample = pendingSampleIncludesAppUsage
-                let shouldRunFreshAppUsage = pendingSampleNeedsFreshAppUsage
-                pendingSampleIncludesAppUsage = false
-                pendingSampleNeedsFreshAppUsage = false
-                if shouldRunPendingSample {
-                    refreshSnapshot(includeAppUsage: true, freshAppUsage: shouldRunFreshAppUsage)
+            },
+            Task { [weak self, store] in
+                for await _ in Observations({ store.menuBarToolTip }) {
+                    self?.updateStatusItemToolTip()
+                }
+            },
+            Task { [weak self, store] in
+                // A closed menu is rebuilt by `menuNeedsUpdate`.
+                for await _ in Observations({ store.snapshot.updatedAt }) where store.isMenuOpen {
+                    self?.updateMenuReadings()
                 }
             }
-        }
+        ]
     }
 
-    private func refreshStatusItem() {
-        statusItem?.button?.title = menuBarTitle()
-        statusItem?.button?.toolTip = "MenuStat — \(snapshot.menuTitle)"
+    private func observeSleepAndWake() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(systemWillSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(systemDidWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        center.addObserver(self, selector: #selector(screensDidSleep(_:)), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(screensDidWake(_:)), name: NSWorkspace.screensDidWakeNotification, object: nil)
     }
 
-    private func menuBarTitle() -> String {
-        switch displayPreferences.primaryMetric {
-        case .cpu:
-            compactTitle(value: snapshot.cpu.total.percentString)
-        case .memory:
-            compactTitle(value: snapshot.memory.usedPercent.percentString)
-        case .gpu:
-            compactTitle(value: snapshot.gpu.tileValue)
-        case .pressure:
-            "▍\(snapshot.pressure.shortMenuTitle)"
-        case .fans:
-            compactTitle(value: snapshot.fans.speeds.isEmpty ? "--" : snapshot.fans.percentTitle)
-        }
+    @objc
+    private func systemWillSleep(_ notification: Notification) {
+        store.pause(.system)
     }
 
-    private func compactTitle(value: String) -> String {
-        "▍\(value)"
+    @objc
+    private func systemDidWake(_ notification: Notification) {
+        store.resume(.system)
+    }
+
+    @objc
+    private func screensDidSleep(_ notification: Notification) {
+        store.pause(.display)
+    }
+
+    @objc
+    private func screensDidWake(_ notification: Notification) {
+        store.resume(.display)
     }
 
     private var copyrightText: String {
@@ -365,141 +306,26 @@ final class MenuStatAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func isLaunchAtLoginEnabled(_ status: SMAppService.Status = SMAppService.mainApp.status) -> Bool {
-        status == .enabled
-    }
-
-    private func launchAtLoginTitle(_ status: SMAppService.Status = SMAppService.mainApp.status) -> String {
-        switch status {
-        case .enabled:
-            "Launch at Login"
-        case .requiresApproval:
-            "Launch at Login (Needs Approval)"
-        case .notRegistered, .notFound:
-            "Launch at Login"
-        @unknown default:
-            "Launch at Login"
-        }
-    }
-
     private static var currentYear: Int {
         Calendar.current.component(.year, from: Date())
     }
 
-    private func showLaunchAtLoginError(_ error: Error) {
+    private func showLaunchAtLoginError(_ message: String) {
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
         alert.messageText = "Could Not Update Launch at Login"
-        alert.informativeText = error.localizedDescription
+        alert.informativeText = message
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func setupPanel() {
-        let hosting = NSHostingController(
-            rootView: MenuStatPanelRoot(
-                snapshot: snapshot,
-                preferences: displayPreferences,
-                width: PanelLayout.panelSize.width,
-                height: PanelLayout.panelSize.height,
-                isVisible: isPanelVisible
-            )
-        )
-        hosting.view.frame = NSRect(origin: .zero, size: PanelLayout.panelSize)
-
-        let panel = MenuStatStatusPanel(
-            contentRect: NSRect(origin: .zero, size: PanelLayout.panelSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.contentViewController = hosting
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.hidesOnDeactivate = false
-
-        hostingController = hosting
-        self.panel = panel
-    }
-
-    private func refreshPanel() {
-        hostingController?.rootView = MenuStatPanelRoot(
-            snapshot: snapshot,
-            preferences: displayPreferences,
-            width: PanelLayout.panelSize.width,
-            height: PanelLayout.panelSize.height,
-            isVisible: isPanelVisible
-        )
-    }
-
-    private func panelFrame() -> NSRect {
-        guard let buttonFrame = statusButtonFrameOnScreen() else {
-            let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
-            return NSRect(
-                x: screen.maxX - PanelLayout.panelSize.width - 12,
-                y: screen.maxY - PanelLayout.panelSize.height - 12,
-                width: PanelLayout.panelSize.width,
-                height: PanelLayout.panelSize.height
-            )
+        if launchAtLogin.needsApproval {
+            alert.addButton(withTitle: "Open Login Items")
         }
-
-        let screen = statusItem?.button?.window?.screen ?? NSScreen.main
-        let visibleFrame = screen?.visibleFrame ?? buttonFrame
-        let x = min(
-            max(buttonFrame.midX - PanelLayout.panelSize.width / 2, visibleFrame.minX + 8),
-            visibleFrame.maxX - PanelLayout.panelSize.width - 8
-        )
-        let y = max(
-            visibleFrame.minY + 8,
-            buttonFrame.minY - PanelLayout.panelSize.height - panelGap
-        )
-
-        return NSRect(x: x, y: y, width: PanelLayout.panelSize.width, height: PanelLayout.panelSize.height)
-    }
-
-    private func statusButtonFrameOnScreen() -> NSRect? {
-        guard let button = statusItem?.button, let window = button.window else { return nil }
-        return window.convertToScreen(button.convert(button.bounds, to: nil))
-    }
-
-    private func installPanelEventMonitors() {
-        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.closePanelIfClickIsOutside(event)
-            return event
+        if alert.runModal() == .alertSecondButtonReturn {
+            launchAtLogin.openLoginItems()
+        } else {
+            panelController.returnFocusIfUnloaded()
         }
-
-        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.closePanelIfClickIsOutside(event)
-        }
-    }
-
-    private func removePanelEventMonitors() {
-        if let localEventMonitor {
-            NSEvent.removeMonitor(localEventMonitor)
-        }
-        if let globalEventMonitor {
-            NSEvent.removeMonitor(globalEventMonitor)
-        }
-        localEventMonitor = nil
-        globalEventMonitor = nil
-    }
-
-    private func closePanelIfClickIsOutside(_ event: NSEvent) {
-        guard panel?.isVisible == true else { return }
-        let point = NSEvent.mouseLocation
-        if panel?.frame.contains(point) == true { return }
-        if statusButtonFrameOnScreen()?.insetBy(dx: -6, dy: -6).contains(point) == true {
-            shouldClosePanelFromStatusItemClick = event.type == .leftMouseDown
-            return
-        }
-        shouldClosePanelFromStatusItemClick = false
-        hidePanel()
     }
 }
 
@@ -512,15 +338,14 @@ private extension MenuStatAppDelegate {
         addUtilityItems(to: menu)
         addTopCPUItems(to: menu)
         addQuitItem(to: menu)
+        updateMenuReadings()
     }
 
     func addHeaderItems(to menu: NSMenu) {
         addDisabledItem(title: "MenuStat", to: menu)
         addDisabledItem(title: versionDisplay, to: menu)
-        addDisabledItem(
-            title: "\(snapshot.menuTitle)  Fans \(snapshot.fans.percentTitle) \(snapshot.fans.statusTitle)",
-            to: menu
-        )
+        menu.addItem(.separator())
+        readingItems = MetricKind.allCases.map { ($0, addDisabledItem(title: "", to: menu)) }
         menu.addItem(.separator())
 
         let openItem = NSMenuItem(title: "Open Details", action: #selector(openDetails(_:)), keyEquivalent: "")
@@ -530,23 +355,30 @@ private extension MenuStatAppDelegate {
     }
 
     func addPreferenceItems(to menu: NSMenu) {
-        menu.addItem(submenuItem(title: "Refresh Rate", submenu: refreshRateMenu()))
+        menu.addItem(submenuItem(title: "Refresh Interval", submenu: refreshRateMenu()))
         menu.addItem(submenuItem(title: "Top App Rows", submenu: topAppRowsMenu()))
         menu.addItem(submenuItem(title: "Menu Bar Metric", submenu: menuBarMetricMenu()))
         menu.addItem(submenuItem(title: "Visible Sections", submenu: visibleSectionsMenu()))
     }
 
     func addUtilityItems(to menu: NSMenu) {
-        let launchAtLoginStatus = SMAppService.mainApp.status
+        launchAtLogin.refresh()
         let launchAtLoginItem = NSMenuItem(
-            title: launchAtLoginTitle(launchAtLoginStatus),
+            title: launchAtLogin.needsApproval ? "Launch at Login (Needs Approval)" : "Launch at Login",
             action: #selector(toggleLaunchAtLogin(_:)),
             keyEquivalent: ""
         )
         launchAtLoginItem.target = self
-        launchAtLoginItem.state = isLaunchAtLoginEnabled(launchAtLoginStatus) ? .on : .off
+        launchAtLoginItem.state = launchAtLogin.needsApproval ? .mixed : (launchAtLogin.isRegistered ? .on : .off)
         launchAtLoginItem.isEnabled = true
         menu.addItem(launchAtLoginItem)
+
+        if launchAtLogin.needsApproval {
+            let approveItem = NSMenuItem(title: "Open Login Items", action: #selector(openLoginItems(_:)), keyEquivalent: "")
+            approveItem.target = self
+            approveItem.isEnabled = true
+            menu.addItem(approveItem)
+        }
 
         let aboutItem = NSMenuItem(title: "About MenuStat", action: #selector(showAbout(_:)), keyEquivalent: "")
         aboutItem.target = self
@@ -559,10 +391,31 @@ private extension MenuStatAppDelegate {
 
     func addTopCPUItems(to menu: NSMenu) {
         addDisabledItem(title: "Top CPU Apps", to: menu)
-        for app in snapshot.apps.topCPU.prefix(5) {
-            addDisabledItem(title: "\(app.name)  \(app.cpuDisplay)", to: menu)
-        }
+        topAppItems = (0..<Self.topAppCount).map { _ in addDisabledItem(title: "", to: menu) }
         menu.addItem(.separator())
+    }
+
+    /// Changes titles in place, so an open menu does not jump.
+    func updateMenuReadings() {
+        let snapshot = store.snapshot
+        for (metric, item) in readingItems {
+            item.title = metric.menuRow(snapshot)
+            if metric == .pressure {
+                item.image = snapshot.pressure.value.flatMap { dot($0.tint) }
+            }
+        }
+
+        let titles = snapshot.apps.menuRows(limit: Self.topAppCount)
+        for (index, item) in topAppItems.enumerated() {
+            item.isHidden = index >= titles.count
+            if index < titles.count { item.title = titles[index] }
+        }
+    }
+
+    func dot(_ color: ThemeColor) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color.nsColor]))
+        return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
     }
 
     func addQuitItem(to menu: NSMenu) {
@@ -575,7 +428,7 @@ private extension MenuStatAppDelegate {
     func refreshRateMenu() -> NSMenu {
         let menu = NSMenu()
         for interval in RefreshInterval.allCases {
-            let item = NSMenuItem(title: interval.menuTitle, action: #selector(setRefreshInterval(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: interval.title, action: #selector(setRefreshInterval(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = interval.rawValue
             item.state = displayPreferences.refreshInterval == interval ? .on : .off
@@ -587,7 +440,7 @@ private extension MenuStatAppDelegate {
     func topAppRowsMenu() -> NSMenu {
         let menu = NSMenu()
         for rows in TopAppRowCount.allCases {
-            let item = NSMenuItem(title: rows.menuTitle, action: #selector(setTopAppRows(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: rows.title, action: #selector(setTopAppRows(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = rows.rawValue
             item.state = displayPreferences.topAppRows == rows ? .on : .off
@@ -599,7 +452,7 @@ private extension MenuStatAppDelegate {
     func menuBarMetricMenu() -> NSMenu {
         let menu = NSMenu()
         for metric in MetricKind.allCases {
-            let item = NSMenuItem(title: metric.shortTitle, action: #selector(setPrimaryMetric(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: metric.title, action: #selector(setPrimaryMetric(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = metric.rawValue
             item.state = displayPreferences.primaryMetric == metric ? .on : .off
@@ -611,7 +464,7 @@ private extension MenuStatAppDelegate {
     func visibleSectionsMenu() -> NSMenu {
         let menu = NSMenu()
         for section in MetricKind.allCases {
-            let item = NSMenuItem(title: section.shortTitle, action: #selector(toggleVisibleSection(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: section.title, action: #selector(toggleVisibleSection(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = section.rawValue
             item.state = displayPreferences.isVisible(section) ? .on : .off
@@ -627,45 +480,11 @@ private extension MenuStatAppDelegate {
         return item
     }
 
-    func addDisabledItem(title: String, to menu: NSMenu) {
+    @discardableResult
+    func addDisabledItem(title: String, to menu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
         menu.addItem(item)
-    }
-}
-
-private final class MenuStatStatusPanel: NSPanel {
-    override var canBecomeKey: Bool {
-        true
-    }
-
-    override var canBecomeMain: Bool {
-        false
-    }
-}
-
-struct MenuStatPanelRoot: View {
-    let snapshot: SystemSnapshot
-    @ObservedObject var preferences: DisplayPreferences
-    let width: CGFloat
-    let height: CGFloat
-    let isVisible: Bool
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            MenuStatPanelView(snapshot: snapshot, preferences: preferences, isVisible: isVisible)
-        }
-        .frame(width: width - 12, height: height - 12, alignment: .top)
-        .padding(6)
-    }
-}
-
-private extension MemoryPressure {
-    var shortMenuTitle: String {
-        switch self {
-        case .normal: "OK"
-        case .moderate: "MID"
-        case .high: "HI"
-        }
+        return item
     }
 }

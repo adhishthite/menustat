@@ -19,17 +19,16 @@ permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
     name: Build, Notarize, and Publish
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 45
 
     env:
-      APP_NAME: MenuStat
       TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       SIGNING_IDENTITY: ${{ vars.DEVELOPER_ID_SIGNING_IDENTITY }}
       NOTARY_PROFILE: ${{ vars.NOTARY_PROFILE }}
@@ -40,10 +39,13 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            version="${{ inputs.version }}"
-            build_number="${{ inputs.build_number }}"
+            version="$INPUT_VERSION"
+            build_number="$INPUT_BUILD_NUMBER"
             if [[ -z "$build_number" ]]; then
               build_number="${{ github.run_number }}"
             fi
@@ -60,6 +62,42 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
 
+      - name: Check versioned assets are unpublished
+        id: release_assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          matching_releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | .id")"
+          if [[ -z "$matching_releases" ]]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          releases=()
+          while IFS= read -r release; do
+            releases+=("$release")
+          done <<< "$matching_releases"
+          if (( ${#releases[@]} > 1 )); then
+            echo "Multiple releases match $tag. Clean up duplicate drafts before retrying." >&2
+            exit 1
+          fi
+
+          release_id="${releases[0]}"
+          assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --jq '.[].name')"
+          while IFS= read -r asset; do
+            case "$asset" in
+              "MenuStat-$VERSION.dmg"|"MenuStat-$VERSION.zip"|"menustat-$VERSION-macos-arm64.tar.gz"|"MenuStat-$VERSION-SHA256SUMS.txt")
+                echo "Release $tag already contains $asset. Bump to a new patch version." >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$assets"
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+
       - name: Show toolchain
         run: |
           sw_vers
@@ -72,9 +110,12 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          key: spm-macos26-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
           restore-keys: |
-            spm-${{ runner.os }}-
+            spm-macos26-${{ runner.arch }}-
+
+      - name: Verify SwiftPM lockfile
+        run: swift package resolve --only-use-versions-from-resolved-file
 
       - name: Install tooling
         run: |
@@ -151,66 +192,59 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           spctl --assess --type execute --verbose dist/work/MenuStat.app
+          ./script/smoke_test.sh dist/work/MenuStat.app
           codesign --verify --strict --verbose=2 dist/work/cli/menustat
-          spctl --assess --type open --context context:primary-signature --verbose "dist/MenuStat-$VERSION.dmg"
-          cp "dist/MenuStat-$VERSION.dmg" "dist/MenuStat.dmg"
-          cp "dist/MenuStat-$VERSION.zip" "dist/MenuStat.zip"
-          cp "dist/MenuStatCLI-$VERSION.zip" "dist/MenuStatCLI.zip"
+          cd dist
+          spctl --assess --type open --context context:primary-signature --verbose "MenuStat-$VERSION.dmg"
+          cp "MenuStat-$VERSION.dmg" MenuStat.dmg
+          cp "MenuStat-$VERSION.zip" MenuStat.zip
           shasum -a 256 \
-            "dist/MenuStat-$VERSION.dmg" \
-            "dist/MenuStat-$VERSION.zip" \
-            "dist/MenuStatCLI-$VERSION.zip" \
-            "dist/MenuStat.dmg" \
-            "dist/MenuStat.zip" \
-            "dist/MenuStatCLI.zip" |
-            tee "dist/MenuStat-$VERSION-checksums.txt"
-          cp "dist/MenuStat-$VERSION-checksums.txt" "dist/MenuStat-checksums.txt"
+            "MenuStat-$VERSION.dmg" \
+            "MenuStat-$VERSION.zip" \
+            "menustat-$VERSION-macos-arm64.tar.gz" \
+            MenuStat.dmg \
+            MenuStat.zip \
+            MenuStatCLI.zip > "MenuStat-$VERSION-SHA256SUMS.txt"
+          cp "MenuStat-$VERSION-SHA256SUMS.txt" MenuStat-checksums.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_EXISTS: ${{ steps.release_assets.outputs.exists }}
         run: |
           tag="v$VERSION"
           notes="$RUNNER_TEMP/release-notes.md"
+          versioned_assets=(
+            "dist/MenuStat-$VERSION.dmg"
+            "dist/MenuStat-$VERSION.zip"
+            "dist/menustat-$VERSION-macos-arm64.tar.gz"
+            "dist/MenuStat-$VERSION-SHA256SUMS.txt"
+          )
+          stable_assets=(dist/MenuStat.dmg dist/MenuStat.zip dist/MenuStatCLI.zip dist/MenuStat-checksums.txt)
 
           {
             echo "MenuStat $VERSION"
             echo
-            echo "Notarized public build for Apple Silicon Macs running macOS 13 or later."
-            echo "Intel Macs are not supported; the app shows an unsupported-hardware alert and quits."
+            echo "Notarized public build for Apple Silicon Macs running macOS 26 or later."
             echo
             echo "Recommended install: download MenuStat-$VERSION.dmg, open it, drag MenuStat.app to Applications, then open MenuStat."
-            echo "CLI install: download MenuStatCLI-$VERSION.zip, unzip it, then install the menustat binary somewhere on PATH."
+            echo "CLI install: download menustat-$VERSION-macos-arm64.tar.gz, extract it, then install the menustat binary somewhere on PATH."
             echo
             echo "Checksums:"
             echo '```text'
-            cat "dist/MenuStat-$VERSION-checksums.txt"
+            cat "dist/MenuStat-$VERSION-SHA256SUMS.txt"
             echo '```'
           } > "$notes"
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" \
-              "dist/MenuStat-$VERSION.dmg" \
-              "dist/MenuStat-$VERSION.zip" \
-              "dist/MenuStatCLI-$VERSION.zip" \
-              "dist/MenuStat-$VERSION-checksums.txt" \
-              "dist/MenuStat.dmg" \
-              "dist/MenuStat.zip" \
-              "dist/MenuStatCLI.zip" \
-              "dist/MenuStat-checksums.txt" \
-              --clobber
-            gh release edit "$tag" --title "MenuStat $VERSION" --notes-file "$notes" --latest
+          if [[ "$RELEASE_EXISTS" == true ]]; then
+            gh release upload "$tag" "${versioned_assets[@]}"
+            gh release upload "$tag" "${stable_assets[@]}" --clobber
+            gh release edit "$tag" --title "MenuStat $VERSION" --notes-file "$notes" --draft=false --latest
           else
             gh release create "$tag" \
-              "dist/MenuStat-$VERSION.dmg" \
-              "dist/MenuStat-$VERSION.zip" \
-              "dist/MenuStatCLI-$VERSION.zip" \
-              "dist/MenuStat-$VERSION-checksums.txt" \
-              "dist/MenuStat.dmg" \
-              "dist/MenuStat.zip" \
-              "dist/MenuStatCLI.zip" \
-              "dist/MenuStat-checksums.txt" \
+              "${versioned_assets[@]}" \
+              "${stable_assets[@]}" \
               --title "MenuStat $VERSION" \
               --notes-file "$notes" \
               --latest

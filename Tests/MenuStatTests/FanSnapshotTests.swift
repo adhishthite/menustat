@@ -2,84 +2,43 @@ import XCTest
 @testable import MenuStatCore
 
 final class FanSnapshotTests: XCTestCase {
-    private func make(speeds: [Int], min: [Int] = [], max: [Int] = []) -> FanSnapshot {
-        FanSnapshot(
-            speeds: speeds,
-            minSpeeds: min.isEmpty ? Array(repeating: 0, count: speeds.count) : min,
-            maxSpeeds: max.isEmpty ? Array(repeating: 0, count: speeds.count) : max,
-            message: nil,
-            source: "test",
-            attemptedKeys: []
-        )
+    func testStoppedAndMinimumAreDistinctEvenAtSameRangePosition() {
+        let stopped = FanReading(index: 0, rpm: 0, minimumRPM: 1200, maximumRPM: 5200)
+        let minimum = FanReading(index: 1, rpm: 1200, minimumRPM: 1200, maximumRPM: 5200)
+        let spinning = FanReading(index: 2, rpm: 3200, minimumRPM: 1200, maximumRPM: 5200)
+
+        XCTAssertEqual(stopped.activity, .stopped)
+        XCTAssertEqual(minimum.activity, .atMinimum)
+        XCTAssertEqual(spinning.activity, .spinning)
+        XCTAssertEqual(stopped.rangePercent, 0)
+        XCTAssertEqual(minimum.rangePercent, 0)
+        XCTAssertEqual(spinning.rangePercent, 0.5)
+        XCTAssertFalse(FanSnapshot(fans: [stopped]).isMoving)
+        XCTAssertTrue(FanSnapshot(fans: [minimum]).isMoving)
+        XCTAssertEqual(FanSnapshot(fans: [stopped]).statusTitle, "Off")
+        XCTAssertEqual(FanSnapshot(fans: [minimum]).statusTitle, "Minimum")
     }
 
-    func testIsMovingNilWhenNoSpeeds() {
-        XCTAssertNil(make(speeds: []).isMoving)
+    func testMissingAndInvalidRangesDoNotUseFallbackRPM() {
+        let missing = FanReading(index: 1, rpm: 2300, minimumRPM: 1200, maximumRPM: nil)
+        let inverted = FanReading(index: 2, rpm: 2300, minimumRPM: 1200, maximumRPM: 1100)
+        let negative = FanReading(index: 3, rpm: 2300, minimumRPM: -1, maximumRPM: 5200)
+        let snapshot = FanSnapshot(fans: [missing, inverted, negative])
+
+        XCTAssertNil(missing.rangePercent)
+        XCTAssertNil(inverted.rangePercent)
+        XCTAssertNil(negative.rangePercent)
+        XCTAssertNil(snapshot.averageRangePercent)
+        XCTAssertEqual(snapshot.rangeText, "--")
     }
 
-    func testIsMovingFalseBelowThreshold() {
-        XCTAssertEqual(make(speeds: [0, 99]).isMoving, false)
-    }
+    func testMixedRangeSummaryOnlyUsesKnownBounds() {
+        let first = FanReading(index: 0, rpm: 2300, minimumRPM: nil, maximumRPM: 7000)
+        let second = FanReading(index: 2, rpm: 2500, minimumRPM: 1200, maximumRPM: 6200)
+        let snapshot = FanSnapshot(fans: [first, second])
 
-    func testIsMovingTrueWhenAnyAboveThreshold() {
-        XCTAssertEqual(make(speeds: [0, 150]).isMoving, true)
-    }
-
-    func testStatusTitleBuckets() {
-        XCTAssertEqual(make(speeds: []).statusTitle, "Unavailable")
-        XCTAssertEqual(make(speeds: [0]).statusTitle, "Off")
-        XCTAssertEqual(make(speeds: [1500], min: [1200], max: [6000]).statusTitle, "Quiet")
-        XCTAssertEqual(make(speeds: [3500], min: [1200], max: [6000]).statusTitle, "Cooling")
-        XCTAssertEqual(make(speeds: [5500], min: [1200], max: [6000]).statusTitle, "High")
-    }
-
-    func testRangePercentUsesMinMaxWhenAvailable() {
-        let snapshot = make(speeds: [3600], min: [1200], max: [6000])
-        XCTAssertEqual(snapshot.rangePercent(at: 0), 0.5, accuracy: 0.001)
-    }
-
-    func testRangePercentFallsBackToMaxWhenMinMissing() {
-        let snapshot = make(speeds: [3000], min: [0], max: [6000])
-        XCTAssertEqual(snapshot.rangePercent(at: 0), 0.5, accuracy: 0.001)
-    }
-
-    func testRangePercentFinalFallback() {
-        let snapshot = make(speeds: [3500])
-        XCTAssertEqual(snapshot.rangePercent(at: 0), 3500.0 / 7000.0, accuracy: 0.001)
-    }
-
-    func testRangePercentClampedTo01() {
-        let high = make(speeds: [99999], min: [1200], max: [6000])
-        let negative = make(speeds: [-500], min: [1200], max: [6000])
-        XCTAssertEqual(high.rangePercent(at: 0), 1.0)
-        XCTAssertEqual(negative.rangePercent(at: 0), 0.0)
-    }
-
-    func testAverageSpeedAndPeak() {
-        let snapshot = make(speeds: [2000, 4000])
-        XCTAssertEqual(snapshot.averageSpeed, 3000)
-        XCTAssertEqual(snapshot.peakSpeed, 4000)
-    }
-
-    func testRpmTextSingleVsMultiple() {
-        XCTAssertEqual(make(speeds: [2300]).rpmText, "2300 RPM")
-        XCTAssertEqual(make(speeds: [2300, 2500]).rpmText, "2300 / 2500 RPM")
-        XCTAssertEqual(make(speeds: []).rpmText, "No RPM")
-    }
-
-    func testRangeTextWithValidBounds() {
-        let snapshot = make(speeds: [2300, 2500], min: [1200, 1300], max: [6000, 6200])
+        XCTAssertEqual(snapshot.averageRangePercent, 0.26)
+        XCTAssertEqual(snapshot.rpmText, "2300 / 2500 RPM")
         XCTAssertEqual(snapshot.rangeText, "1200-6200 RPM")
-    }
-
-    func testRangeTextUnknownWhenBoundsMissing() {
-        XCTAssertEqual(make(speeds: [2300]).rangeText, "Unknown")
-    }
-
-    func testUnavailableFactory() {
-        let snapshot = FanSnapshot.unavailable("nope")
-        XCTAssertTrue(snapshot.speeds.isEmpty)
-        XCTAssertEqual(snapshot.statusTitle, "Unavailable")
-        XCTAssertEqual(snapshot.detail, "nope")
     }
 }

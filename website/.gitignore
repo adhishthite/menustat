@@ -3,6 +3,7 @@ node_modules/
 .pnpm-store/
 
 # Next.js / Vercel outputs
+*.tsbuildinfo
 .next/
 out/
 .vercel/

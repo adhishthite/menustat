@@ -23,11 +23,11 @@ struct Dashboard: ParsableCommand {
         abstract: "Show a live terminal dashboard."
     )
 
-    @Option(help: "Refresh interval in seconds.") var interval: Double = 2
+    @Option(help: "Refresh interval in seconds (0.2 through 3600).") var interval: Double = 2
 
     func validate() throws {
-        guard interval > 0 else {
-            throw ValidationError("--interval must be greater than 0.")
+        guard interval.isFinite, (0.2...3600).contains(interval) else {
+            throw ValidationError("--interval must be finite and between 0.2 and 3600 seconds.")
         }
     }
 
@@ -57,7 +57,7 @@ struct Top: ParsableCommand {
         abstract: "Print top app usage."
     )
 
-    @Option(help: "Sort by cpu, memory, or heat.") var by: TopSort = .cpu
+    @Option(help: "Sort by cpu, memory, or impact.") var by: TopSort = .cpu
 
     @Option(help: "Maximum number of apps to print.") var limit = 10
 

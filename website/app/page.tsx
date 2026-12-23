@@ -1,11 +1,15 @@
-import { ArrowUpRight, Cpu, Download, Gauge, Github } from "lucide-react";
+import { Cpu, Download, Gauge, Github } from "lucide-react";
 import LiveTelemetry from "./LiveTelemetry";
 import ThemeToggle from "./ThemeToggle";
 
 const downloadUrl =
   "https://github.com/adhishthite/menustat/releases/latest/download/MenuStat.dmg";
 const repoUrl = "https://github.com/adhishthite/menustat";
-const version = "0.4.0";
+const cliDownloadUrl = `${repoUrl}/releases/latest/download/MenuStatCLI.zip`;
+const version = "0.5.0";
+const darkPanelImage = "/menustat-panel.png";
+const lightPanelImage = "/menustat-panel-light.png";
+const panelAlt = "MenuStat menu-bar panel showing CPU, memory, GPU, pressure, and fan metrics with sample data";
 
 // Spread onto any anchor pointing off-site so it opens in a new tab safely.
 const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
@@ -15,13 +19,13 @@ const signals = [
     tag: "CPU",
     tone: "cpu",
     title: "Performance and efficiency cores",
-    body: "System CPU split into user, system, idle, and per-core activity, with P/E labels so you can see where macOS is scheduling work."
+    body: "See your actual Apple chip model, user and system CPU load, and per-core activity. The core chart adapts to 16, 32, and more cores."
   },
   {
     tag: "MEM",
     tone: "mem",
-    title: "Unified memory, unpacked",
-    body: "Used, active, wired, and compressed pages broken out — and a live ranking of what is holding the most RAM."
+    title: "Unified memory like Activity Monitor",
+    body: "Memory Used is App Memory plus Wired Memory and Compressed Memory. See Cached Files and the apps using the most RAM."
   },
   {
     tag: "GPU",
@@ -32,20 +36,20 @@ const signals = [
   {
     tag: "PRES",
     tone: "pres",
-    title: "Plain-English pressure",
-    body: "Normal, moderate, or high — with hover definitions and a heat-proxy list of likely culprits when memory starts to strain."
+    title: "Kernel memory pressure",
+    body: "Get the current Normal, Warning, or Critical level from the macOS kernel. View the memory breakdown and top apps in the same panel."
   },
   {
     tag: "FAN",
     tone: "fan",
     title: "Fan RPM, off the SMC",
-    body: "Per-fan RPM read straight from AppleSMC, normalized to a range with a quiet / cooling / high status bucket."
+    body: "Read each fan’s RPM from AppleSMC. On supported Macs, see when a fan is stopped, at its minimum, or spinning above it."
   }
 ];
 
 const specs = [
   ["Chip", "Apple Silicon · M1 and later"],
-  ["macOS", "13 Ventura or later"],
+  ["Operating system", "macOS 26 or later"],
   ["Footprint", "Menu-bar resident · no dock icon"],
   ["Cadence", "Selectable · 1s / 5s / 30s"],
   ["Signing", "Developer ID · notarized"],
@@ -83,15 +87,12 @@ export default function Home() {
             Apple Silicon telemetry for developers
           </span>
           <h1>
-            Watch your
-            <br />
-            Mac think.
+            MenuStat
           </h1>
           <p>
-            CPU, unified memory, GPU, pressure, and fans — read straight off the
-            silicon and drawn in one roomier menu-bar panel. Pick a refresh
-            cadence, inspect P/E core activity, and hover any metric for a
-            plain-English definition.
+            Monitor CPU, unified memory, GPU, memory pressure, and fans from
+            the macOS 26 menu bar. The panel adapts to Light and Dark
+            appearances, with a settings popover for display and refresh options.
           </p>
 
           <LiveTelemetry />
@@ -107,38 +108,24 @@ export default function Home() {
             </a>
           </div>
           <p className="microline">
-            Free · Apple Silicon required · macOS 13+ · v{version}{" "}· Signed
-            &amp; notarized
+            Apple Silicon · macOS 26 or later · v{version} · Signed &amp; notarized
           </p>
         </div>
 
         <div className="product" aria-label="MenuStat panel preview">
           <div className="productGlow" aria-hidden="true" />
           <div className="panelFrame">
-            <img
-              src="/menustat-panel.png"
-              alt="MenuStat 0.4.0 showing refresh controls, P/E core CPU activity, hover help, and top app rows"
-            />
-          </div>
-          <div className="floatChip chipA" aria-hidden="true">
-            <span className="chipDot" />
-            1s / 5s / 30s
-          </div>
-          <div className="floatChip chipB" aria-hidden="true">
-            <span className="chipDot" />
-            P/E cores
+            <img className="panelImageDark" src={darkPanelImage} alt={panelAlt} />
+            <img className="panelImageLight" src={lightPanelImage} alt={panelAlt} />
           </div>
         </div>
       </section>
 
       <section className="metrics shell" id="metrics" aria-label="What MenuStat reads">
         <div className="sectionHead">
-          <span className="kicker">// Signals</span>
-          <h2>Five readouts. One glance.</h2>
+          <h2>System metrics</h2>
           <p>
-            The whole machine, color-coded the way the app shows it. Choose the
-            sections you care about, then open any metric for the full breakdown
-            underneath.
+            Choose which metrics appear in the panel and select one to see its details.
           </p>
         </div>
         <div className="metricGrid">
@@ -162,29 +149,28 @@ export default function Home() {
       <section className="how shell" id="how" aria-label="How it works">
         <div className="howCard">
           <Cpu size={22} aria-hidden="true" />
-          <h3>Read from the metal</h3>
+          <h3>Native macOS telemetry</h3>
           <p>
-            Numbers come from Mach, <code>libproc</code>, and IOKit — not a
-            polling shell-out. The UI only ever sees immutable snapshots, so
-            what you read is exactly what the kernel reported.
+            MenuStat reads Mach, <code>libproc</code>, IOKit, and kernel
+            system controls. The app and CLI share the same collectors.
           </p>
         </div>
         <div className="howCard">
           <Gauge size={22} aria-hidden="true" />
-          <h3>Quiet by design</h3>
+          <h3>Selective background sampling</h3>
           <p>
-            MenuStat runs as an <code>LSUIElement</code> — no dock icon, no
-            window, nothing to manage. Sampling runs on a serial queue and skips
-            overlapping ticks so it stays light.
+            With the panel closed, MenuStat normally samples only the metric
+            in the menu bar. Open the panel to refresh visible metrics and app
+            rankings. Choose a 1, 5, or 30 second refresh interval.
           </p>
         </div>
         <div className="howCard">
           <span className="howPulse" aria-hidden="true" />
-          <h3>Always current</h3>
+          <h3>Terminal dashboard and JSON</h3>
           <p>
-            Pick a 1s cadence while debugging, 5s for balanced monitoring, or
-            30s for quiet residency. Heavier per-app sampling only runs while
-            the panel is open.
+            Run <code>menustat</code> for live terminal gauges or{" "}
+            <code>menustat top --by impact --json</code> for machine-readable app
+            rankings. JSON output includes <code>schema_version: 2</code>.
           </p>
         </div>
       </section>
@@ -200,25 +186,18 @@ export default function Home() {
 
       <section className="closing shell" id="download">
         <div className="closingInner">
-          <span className="kicker">// Ready when you are</span>
-          <h2>Put your Mac&apos;s pulse in the menu bar.</h2>
-          <p>
-            One small download. It lives quietly up top and tells you exactly
-            what your Apple Silicon Mac is doing, the moment you ask.
-          </p>
+          <h2>Download MenuStat</h2>
           <div className="actions center">
             <a className="button primary" href={downloadUrl} {...ext}>
               <Download size={18} />
               Download for Apple Silicon
             </a>
-            <a className="button ghost" href={repoUrl} {...ext}>
-              Read the source
-              <ArrowUpRight size={18} />
+            <a className="button ghost" href={cliDownloadUrl} {...ext}>
+              Download the CLI
             </a>
           </div>
           <p className="microline">
-            v{version}{" "}· Apple Silicon required · Intel Macs show an unsupported
-            alert · macOS 13+ · Developer ID signed &amp; notarized
+            Apple Silicon · macOS 26 or later · v{version} · Signed &amp; notarized
           </p>
         </div>
       </section>

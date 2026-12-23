@@ -1,44 +1,42 @@
-import ANSITerminal
+import ArgumentParser
 import Darwin
 import Foundation
 import MenuStatCore
 
 final class CLIRunner {
     private let sampler: SystemSampler
-    private let output: (String) -> Void
+    private let customOutput: ((String) -> Void)?
 
-    init(sampler: SystemSampler = SystemSampler(), output: @escaping (String) -> Void = { print($0) }) {
+    init(sampler: SystemSampler = SystemSampler(), output: ((String) -> Void)? = nil) {
         self.sampler = sampler
-        self.output = output
+        customOutput = output
     }
 
     func runDashboard(interval: Double) throws {
         try requireSupportedHardware()
 
-        guard isTerminal(STDOUT_FILENO) else {
+        guard isatty(STDOUT_FILENO) == 1 else {
             output(CLIRenderer.plainSnapshot(snapshot: sample(instant: false)))
             return
         }
 
-        installInterruptHandler()
-        cursorOff()
-        defer {
-            cursorOn()
-            setDefault(color: true, style: true)
-        }
+        let signals = try SignalPipe()
+        defer { signals.close() }
+        let terminal = TerminalControl(signalPipe: signals, frameOutput: customOutput)
+        defer { terminal.restore() }
 
-        while true {
-            let snapshot = sample(instant: false)
-            clearScreen()
-            output(CLIRenderer.dashboard(snapshot: snapshot, interval: interval, width: terminalWidth()))
-
-            let end = Date().addingTimeInterval(interval)
-            while Date() < end {
-                if keyPressed(), readChar().lowercased() == "q" {
-                    return
-                }
-                Thread.sleep(forTimeInterval: 0.05)
+        let useColor = CLIRenderer.allowsColor(environment: ProcessInfo.processInfo.environment)
+        let loop = DashboardLoop(
+            console: terminal,
+            intervalNanoseconds: UInt64((interval * 1_000_000_000).rounded()),
+            prime: { self.sampler.prime() },
+            sample: { self.sampler.sample() },
+            render: { snapshot, width in
+                CLIRenderer.dashboard(snapshot: snapshot, interval: interval, width: width, useBars: true, useColor: useColor)
             }
+        )
+        if let signal = loop.run() {
+            throw ExitCode(128 + signal)
         }
     }
 
@@ -50,50 +48,36 @@ final class CLIRunner {
 
     func runTop(sort: TopSort, limit: Int, json: Bool) throws {
         try requireSupportedHardware()
-        let snapshot = sample(instant: false)
+        let snapshot = sample(instant: false, subsystems: .apps)
         try output(json ? CLIJSON.top(snapshot, sort: sort, limit: limit) : CLIRenderer.top(snapshot: snapshot, sort: sort, limit: limit))
     }
 
     func runFans(json: Bool) throws {
         try requireSupportedHardware()
-        let snapshot = sample(instant: true)
-        try output(json ? CLIJSON.fans(snapshot.fans) : CLIRenderer.fans(snapshot: snapshot))
+        let fans = sampler.sampleFans()
+        try output(json ? CLIJSON.fans(fans) : CLIRenderer.fans(fans))
     }
 
-    private func sample(instant: Bool) -> SystemSnapshot {
-        guard !instant else {
-            return sampler.sample(includeAppUsage: true)
+    private func output(_ text: String) {
+        if let customOutput {
+            customOutput(text)
+        } else {
+            print(text)
         }
+    }
 
-        _ = sampler.sample(includeAppUsage: false)
-        sampler.refreshProcessUsageBaseline()
-        Thread.sleep(forTimeInterval: 0.25)
-        return sampler.sample(includeAppUsage: true)
+    private func sample(instant: Bool, subsystems: TelemetrySubsystems = .all) -> SystemSnapshot {
+        if !instant {
+            sampler.prime(subsystems)
+            Thread.sleep(forTimeInterval: Double(DashboardLoop.warmupNanoseconds) / 1_000_000_000)
+        }
+        return sampler.sample(subsystems)
     }
 
     private func requireSupportedHardware() throws {
         guard HardwareSupport.isAppleSiliconMac else {
             throw CLIError.unsupportedHardware
         }
-    }
-
-    private func isTerminal(_ fileDescriptor: Int32) -> Bool {
-        isatty(fileDescriptor) == 1
-    }
-
-    private func terminalWidth() -> Int {
-        var size = winsize()
-        let result = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size)
-        guard result == 0, size.ws_col > 0 else { return 88 }
-        return Int(size.ws_col)
-    }
-}
-
-private func installInterruptHandler() {
-    signal(SIGINT) { _ in
-        cursorOn()
-        setDefault(color: true, style: true)
-        exit(130)
     }
 }
 

@@ -1,12 +1,9 @@
 # MenuStat — developer workflow
 # Run `make help` to see all targets.
 
-APP_NAME       := MenuStat
 SWIFT          := swift
 SCRIPT         := ./script/build_and_run.sh
 PACKAGE_SCRIPT := ./script/package_release.sh
-RELEASE_BIN    := .build/release/$(APP_NAME)
-DEBUG_BIN      := .build/debug/$(APP_NAME)
 SWIFTLINT      := $(shell command -v swiftlint 2>/dev/null)
 SWIFTFORMAT    := $(shell command -v swiftformat 2>/dev/null)
 BREW           := $(shell command -v brew 2>/dev/null)
@@ -39,7 +36,7 @@ release: ## Optimized release build
 	$(SWIFT) build -c release
 
 .PHONY: package-release
-package-release: ## Build, Developer ID sign, and zip a distributable .app
+package-release: ## Build and sign distributable app and CLI archives
 	$(PACKAGE_SCRIPT)
 
 .PHONY: strict
@@ -59,8 +56,9 @@ logs: ## Launch and stream os_log output
 	$(SCRIPT) logs
 
 .PHONY: verify
-verify: ## Launch and assert the app is alive
-	$(SCRIPT) verify
+verify: check ## Run the quality gate and smoke-test the staging bundle
+	$(SCRIPT) bundle
+	./script/smoke_test.sh .build/bundle/MenuStat.app
 
 ## ---------------------------------------------------------------------------
 ## Quality
@@ -76,12 +74,12 @@ lint-fix: require-swiftlint ## Apply SwiftLint autocorrections
 	swiftlint lint --quiet
 
 .PHONY: format
-format: require-swiftformat ## Format sources in place
-	swiftformat Sources
+format: require-swiftformat ## Format the manifest, sources, and tests in place
+	swiftformat Package.swift Sources Tests
 
 .PHONY: format-check
-format-check: require-swiftformat ## Verify sources are formatted (no writes)
-	swiftformat --lint Sources
+format-check: require-swiftformat ## Check formatting of the manifest, sources, and tests
+	swiftformat Package.swift Sources Tests --lint
 
 .PHONY: typecheck
 typecheck: ## Type-check only (no codegen/link) — Swift's nearest mypy/tsc equivalent
@@ -99,7 +97,7 @@ fix: format lint-fix ## Auto-fix everything that's auto-fixable
 ## ---------------------------------------------------------------------------
 
 .PHONY: test
-test: ## Run unit tests
+test: ## Run unit and live telemetry integration tests
 	$(SWIFT) test --parallel
 
 .PHONY: test-verbose
@@ -114,11 +112,10 @@ test-verbose: ## Run unit tests with full xctest output
 clean: ## Remove build artifacts
 	$(SWIFT) package clean
 	rm -rf .build .swiftpm DerivedData
-	rm -rf $(APP_NAME).app/Contents/MacOS
 
 .PHONY: kill
-kill: ## Kill any running $(APP_NAME) process
-	-pkill -x $(APP_NAME) 2>/dev/null || true
+kill: ## Quit running MenuStat app bundles
+	$(SCRIPT) quit
 
 ## ---------------------------------------------------------------------------
 ## Tooling install

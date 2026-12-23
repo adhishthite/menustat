@@ -6,11 +6,9 @@ type Channel = {
   key: string;
   label: string;
   unit: string;
-  /** index into the accent color set */
   tone: "cpu" | "mem" | "gpu" | "pres" | "fan";
   base: number;
   spread: number;
-  /** how many of the 14 segments map to 100% */
   max: number;
 };
 
@@ -18,7 +16,7 @@ const CHANNELS: Channel[] = [
   { key: "cpu", label: "CPU", unit: "%", tone: "cpu", base: 24, spread: 18, max: 100 },
   { key: "mem", label: "MEM", unit: "%", tone: "mem", base: 57, spread: 9, max: 100 },
   { key: "gpu", label: "GPU", unit: "%", tone: "gpu", base: 30, spread: 22, max: 100 },
-  { key: "pres", label: "PRES", unit: "", tone: "pres", base: 18, spread: 10, max: 100 },
+  { key: "pres", label: "PRES", unit: "", tone: "pres", base: 38, spread: 48, max: 100 },
   { key: "fan", label: "FAN", unit: "%", tone: "fan", base: 12, spread: 14, max: 100 }
 ];
 
@@ -31,9 +29,9 @@ function drift(base: number, spread: number) {
 }
 
 function pressureLabel(v: number) {
-  if (v < 33) return "NORMAL";
-  if (v < 66) return "MODERATE";
-  return "HIGH";
+  if (v < 33) return "Normal";
+  if (v < 66) return "Warning";
+  return "Critical";
 }
 
 export default function LiveTelemetry() {
@@ -61,13 +59,15 @@ export default function LiveTelemetry() {
   }, []);
 
   return (
-    <div className="telemetry" role="img" aria-label="Live system metrics simulation">
+    <figure className="telemetry">
+      <figcaption className="telemetryCaption">Simulated preview</figcaption>
       {CHANNELS.map((c) => {
         const v = values[c.key];
         const filled = Math.round((v / c.max) * SEGMENTS);
-        const readout = c.key === "pres" ? pressureLabel(v) : `${v}${c.unit}`;
+        const pressure = c.key === "pres" ? pressureLabel(v) : undefined;
+        const readout = pressure ?? `${v}${c.unit}`;
         return (
-          <div className="tChan" data-tone={c.tone} key={c.key}>
+          <div className="tChan" data-tone={c.tone} data-pressure={pressure} key={c.key}>
             <div className="tHead">
               <span className="tLabel">{c.label}</span>
               <span className="tValue">{readout}</span>
@@ -80,6 +80,6 @@ export default function LiveTelemetry() {
           </div>
         );
       })}
-    </div>
+    </figure>
   );
 }

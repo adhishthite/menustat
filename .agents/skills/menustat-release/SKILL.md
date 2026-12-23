@@ -17,8 +17,11 @@ icon, or launch-at-login distribution work.
 - Team ID: configured in GitHub Actions variable `APPLE_TEAM_ID`
 - Signing identity: configured in GitHub Actions variable `DEVELOPER_ID_SIGNING_IDENTITY`
 - Notary profile: configured in GitHub Actions variable `NOTARY_PROFILE`
-- Current release artifact shape: notarized `.dmg`, app `.zip`, CLI `.zip`,
-  checksums, and stable latest-download aliases.
+- Target: Apple Silicon, macOS 26 or later.
+- Current release artifacts: notarized DMG, app zip, versioned arm64 CLI
+  tarball, SHA-256 checksums, and stable aliases including the notarized CLI
+  zip. Both local and release app bundles contain `MenuStatApp` and
+  `menustat` under `Contents/MacOS/`.
 - CI/CD release workflow: `.github/workflows/release.yml`
 - CI/CD setup docs: `docs/releasing.md`
 - Repository visibility: public.
@@ -52,10 +55,9 @@ icon, or launch-at-login distribution work.
    - If GitHub Actions upload behavior changes, update `.github/workflows/release.yml`.
    - Keep generated `dist/` files out of git.
 
-3. Run validation:
-   ```bash
-   make check
-   ```
+3. Run `make verify`. It runs `make check`, assembles and ad-hoc signs
+   `.build/bundle/MenuStat.app`, then checks its metadata, signature, and
+   CLI JSON schema. It leaves running copies of MenuStat up.
 
 4. Build, sign, notarize, staple, and package:
    ```bash
@@ -66,7 +68,7 @@ icon, or launch-at-login distribution work.
    ```bash
    spctl --assess --type execute --verbose dist/work/MenuStat.app
    spctl --assess --type open --context context:primary-signature --verbose dist/MenuStat-X.Y.Z.dmg
-   shasum -a 256 dist/MenuStat-X.Y.Z.dmg dist/MenuStat-X.Y.Z.zip
+   shasum -a 256 dist/MenuStat-X.Y.Z.dmg dist/MenuStat-X.Y.Z.zip dist/menustat-X.Y.Z-macos-arm64.tar.gz
    ```
 
 6. Commit and open a PR for code/docs changes:
@@ -88,13 +90,16 @@ icon, or launch-at-login distribution work.
    git pull --ff-only origin main
    ```
 
-7. Create GitHub Release:
+7. Create a GitHub Release for a new tag. Use the GitHub Actions workflow when
+   configured. For manual publishing, prepare the versioned checksum manifest
+   and stable aliases as described in `docs/releasing.md` before creating the
+   release:
    ```bash
    gh release create vX.Y.Z \
      dist/MenuStat-X.Y.Z.dmg \
      dist/MenuStat-X.Y.Z.zip \
-     dist/MenuStatCLI-X.Y.Z.zip \
-     dist/MenuStat-X.Y.Z-checksums.txt \
+     dist/menustat-X.Y.Z-macos-arm64.tar.gz \
+     dist/MenuStat-X.Y.Z-SHA256SUMS.txt \
      dist/MenuStat.dmg \
      dist/MenuStat.zip \
      dist/MenuStatCLI.zip \
@@ -116,8 +121,8 @@ icon, or launch-at-login distribution work.
    gh release view vX.Y.Z --json tagName,name,url,isDraft,isPrerelease,assets,publishedAt,targetCommitish
    rm -rf /tmp/menustat-release-check-X.Y.Z
    mkdir -p /tmp/menustat-release-check-X.Y.Z
-   gh release download vX.Y.Z --pattern 'MenuStat-X.Y.Z.*' --dir /tmp/menustat-release-check-X.Y.Z
-   shasum -a 256 /tmp/menustat-release-check-X.Y.Z/MenuStat-X.Y.Z.*
+   gh release download vX.Y.Z --dir /tmp/menustat-release-check-X.Y.Z
+   (cd /tmp/menustat-release-check-X.Y.Z && shasum -a 256 -c MenuStat-X.Y.Z-SHA256SUMS.txt)
    ```
 
 9. Verify public latest-download URLs:
@@ -164,53 +169,21 @@ Current intended protection:
 
 ## Stable Download URLs
 
-MenuStat uses two artifact naming layers:
+Versioned assets preserve immutable release history. The workflow fails if the
+tag already has any one of these files. Bump to a new patch version when
+rebuilding a release.
 
-- Versioned assets preserve immutable release history:
-  - `MenuStat-X.Y.Z.dmg`
-  - `MenuStat-X.Y.Z.zip`
-  - `MenuStatCLI-X.Y.Z.zip`
-  - `MenuStat-X.Y.Z-checksums.txt`
-- Stable assets are overwritten on every release and power website/docs links:
-  - `MenuStat.dmg`
-  - `MenuStat.zip`
-  - `MenuStatCLI.zip`
-  - `MenuStat-checksums.txt`
+- `MenuStat-X.Y.Z.dmg`
+- `MenuStat-X.Y.Z.zip`
+- `menustat-X.Y.Z-macos-arm64.tar.gz`
+- `MenuStat-X.Y.Z-SHA256SUMS.txt`
 
-The website and README should not link to versioned download URLs. They should
-use `releases/latest/download/MenuStat.dmg` and
-`releases/latest/download/MenuStatCLI.zip` so new releases do not require link
-maintenance.
-
-For an existing release that predates stable aliases, backfill them with:
-
-```bash
-version=X.Y.Z
-tmp="/tmp/menustat-stable-assets-$version"
-rm -rf "$tmp"
-mkdir -p "$tmp"
-gh release download "v$version" \
-  --pattern "MenuStat-$version.dmg" \
-  --pattern "MenuStat-$version.zip" \
-  --pattern "MenuStatCLI-$version.zip" \
-  --dir "$tmp"
-cp "$tmp/MenuStat-$version.dmg" "$tmp/MenuStat.dmg"
-cp "$tmp/MenuStat-$version.zip" "$tmp/MenuStat.zip"
-cp "$tmp/MenuStatCLI-$version.zip" "$tmp/MenuStatCLI.zip"
-shasum -a 256 \
-  "$tmp/MenuStat-$version.dmg" \
-  "$tmp/MenuStat-$version.zip" \
-  "$tmp/MenuStatCLI-$version.zip" \
-  "$tmp/MenuStat.dmg" \
-  "$tmp/MenuStat.zip" \
-  "$tmp/MenuStatCLI.zip" > "$tmp/MenuStat-checksums.txt"
-gh release upload "v$version" \
-  "$tmp/MenuStat.dmg" \
-  "$tmp/MenuStat.zip" \
-  "$tmp/MenuStatCLI.zip" \
-  "$tmp/MenuStat-checksums.txt" \
-  --clobber
-```
+Each release has its own stable aliases: `MenuStat.dmg`, `MenuStat.zip`,
+`MenuStatCLI.zip`, and `MenuStat-checksums.txt`. The website and README use
+`releases/latest/download/MenuStat.dmg` and
+`releases/latest/download/MenuStatCLI.zip`. GitHub resolves those paths on
+the newest release designated as latest. Use `--clobber` only when updating
+stable aliases.
 
 ## Notes
 
@@ -224,5 +197,7 @@ gh release upload "v$version" \
   the DMG, notarizes the DMG, staples the DMG, and verifies Gatekeeper.
 - If `hdiutil verify` races the new DMG, `package_release.sh` includes retry
   logic.
-- For screenshots, run the app with `make verify`, open the menu-bar panel, and
-  capture the actual window into `docs/screenshots/`.
+- For live screenshots, launch the app with `make run` when stopping the active
+  instance is authorized. Open the menu-bar panel and capture the window into
+  `docs/screenshots/`. The rendering tests also accept
+  `MENUSTAT_PANEL_SCREENSHOT_PATH` for sample-data captures.

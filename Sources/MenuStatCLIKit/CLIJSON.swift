@@ -1,20 +1,30 @@
 import Foundation
 import MenuStatCore
 
+private let cliSchemaVersion = 2
+
 enum CLIJSON {
     static func snapshot(_ snapshot: SystemSnapshot) throws -> String {
         try encode(SnapshotPayload(snapshot: snapshot))
     }
 
     static func top(_ snapshot: SystemSnapshot, sort: TopSort, limit: Int) throws -> String {
-        try encode(TopPayload(
+        let apps = CLIRenderer.topApps(snapshot: snapshot, sort: sort, limit: limit)
+        let measured = snapshot.apps.value != nil && (sort == .memory || snapshot.apps.value?.cpuWindow != nil)
+        let payload = TopPayload(
             sort: sort.rawValue,
-            apps: CLIRenderer.topApps(snapshot: snapshot, sort: sort, limit: limit).map(AppPayload.init)
-        ))
+            apps: Nullable(wrappedValue: measured ? apps.map(AppPayload.init) : nil),
+            visibility: Nullable(wrappedValue: snapshot.apps.value.map { VisibilityPayload($0.visibility) }),
+            cpuWindowSeconds: Nullable(wrappedValue: snapshot.apps.value?.cpuWindow?.rounded(toScale: 1000))
+        )
+        let metric = snapshot.apps.value != nil && !measured
+            ? Metric(.warming, updatedAt: snapshot.apps.updatedAt)
+            : snapshot.apps
+        return try encode(MetricPayload(metric, fields: payload, includeSchemaVersion: true))
     }
 
-    static func fans(_ fans: FanSnapshot) throws -> String {
-        try encode(FanPayload(fans: fans))
+    static func fans(_ sample: FanSample) throws -> String {
+        try encode(fanPayload(sample.metric, diagnostics: sample.diagnostics, includeSchemaVersion: true))
     }
 
     private static func encode(_ payload: some Encodable) throws -> String {
@@ -23,176 +33,296 @@ enum CLIJSON {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(payload)
-        return String(data: data, encoding: .utf8) ?? ""
+        return String(bytes: data, encoding: .utf8) ?? ""
+    }
+}
+
+/// Unmeasured values use explicit JSON null. Optional metric metadata can be omitted.
+@propertyWrapper
+private struct Nullable<Value: Encodable>: Encodable {
+    var wrappedValue: Value?
+
+    func encode(to encoder: Encoder) throws {
+        try wrappedValue.encode(to: encoder)
+    }
+}
+
+private struct MetricPayload<Fields: Encodable>: Encodable {
+    private enum CodingKeys: String, CodingKey {
+        case state
+        case reason
+        case updatedAt
+        case schemaVersion
+    }
+
+    private let state: String
+    private let reason: String?
+    private let updatedAt: Date?
+    private let fields: Fields
+    private let includeSchemaVersion: Bool
+
+    init(_ metric: Metric<some Sendable>, fields: Fields, includeSchemaVersion: Bool = false) {
+        state = switch metric.state {
+        case .warming: "warming"
+        case .available: "available"
+        case .unavailable: "unavailable"
+        }
+        reason = metric.unavailableReason
+        updatedAt = metric.updatedAt
+        self.fields = fields
+        self.includeSchemaVersion = includeSchemaVersion
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try fields.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(reason, forKey: .reason)
+        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
+        if includeSchemaVersion {
+            try container.encode(cliSchemaVersion, forKey: .schemaVersion)
+        }
     }
 }
 
 private struct SnapshotPayload: Encodable {
+    let schemaVersion = cliSchemaVersion
     let updatedAt: Date
-    let uptimeSeconds: Int
-    let cpu: CPUPayload
-    let memory: MemoryPayload
-    let gpu: GPUPayload
-    let pressure: PressurePayload
-    let fans: FanPayload
-    let apps: AppsPayload
+    let cpu: MetricPayload<CPUPayload>
+    let memory: MetricPayload<MemoryPayload>
+    let gpu: MetricPayload<GPUPayload>
+    let pressure: MetricPayload<PressurePayload>
+    let fans: MetricPayload<FansPayload>
+    let apps: MetricPayload<AppsPayload>
+    let uptime: MetricPayload<UptimePayload>
 
     init(snapshot: SystemSnapshot) {
         updatedAt = snapshot.updatedAt
-        uptimeSeconds = Int(snapshot.uptime.rounded(.down))
-        cpu = CPUPayload(cpu: snapshot.cpu, coreCount: snapshot.coreCount)
-        memory = MemoryPayload(memory: snapshot.memory)
-        gpu = GPUPayload(gpu: snapshot.gpu)
-        pressure = PressurePayload(pressure: snapshot.pressure)
-        fans = FanPayload(fans: snapshot.fans)
-        apps = AppsPayload(apps: snapshot.apps)
+        cpu = MetricPayload(snapshot.cpu, fields: CPUPayload(snapshot.cpu.value, chip: snapshot.chip))
+        memory = MetricPayload(snapshot.memory, fields: MemoryPayload(snapshot.memory.value))
+        gpu = MetricPayload(snapshot.gpu, fields: GPUPayload(snapshot.gpu.value))
+        pressure = MetricPayload(snapshot.pressure, fields: PressurePayload(
+            level: Nullable(wrappedValue: snapshot.pressure.value?.level),
+            title: Nullable(wrappedValue: snapshot.pressure.value?.title)
+        ))
+        fans = fanPayload(snapshot.fans, diagnostics: snapshot.fanDiagnostics)
+        apps = MetricPayload(snapshot.apps, fields: AppsPayload(snapshot.apps.value))
+        uptime = MetricPayload(snapshot.uptime, fields: UptimePayload(
+            sinceBootSeconds: Nullable(wrappedValue: snapshot.uptime.value?.sinceBoot.rounded(toScale: 10)),
+            awakeSeconds: Nullable(wrappedValue: snapshot.uptime.value?.awake.rounded(toScale: 10))
+        ))
     }
 }
 
 private struct CPUPayload: Encodable {
-    let totalPercent: Double
-    let userPercent: Double
-    let systemPercent: Double
-    let idlePercent: Double
-    let nicePercent: Double
-    let busiestCorePercent: Double
-    let perCorePercent: [Double]
+    @Nullable var totalPercent: Double?
+    @Nullable var userPercent: Double?
+    @Nullable var systemPercent: Double?
+    @Nullable var idlePercent: Double?
+    @Nullable var nicePercent: Double?
+    @Nullable var busiestCorePercent: Double?
+    @Nullable var perCorePercent: [Double]?
+    @Nullable var chipName: String?
+    @Nullable var coreTypes: [String]?
     let coreCount: Int
 
-    init(cpu: CPUSnapshot, coreCount: Int) {
-        totalPercent = cpu.total.percentValue
-        userPercent = cpu.user.percentValue
-        systemPercent = cpu.system.percentValue
-        idlePercent = cpu.idle.percentValue
-        nicePercent = cpu.nice.percentValue
-        busiestCorePercent = cpu.busiestCore.percentValue
-        perCorePercent = cpu.perCore.map(\.percentValue)
-        self.coreCount = coreCount
+    init(_ cpu: CPUSnapshot?, chip: ChipInfo) {
+        totalPercent = cpu?.total.percentValue
+        userPercent = cpu?.user.percentValue
+        systemPercent = cpu?.system.percentValue
+        idlePercent = cpu?.idle.percentValue
+        nicePercent = cpu?.nice.percentValue
+        busiestCorePercent = cpu?.busiestCore?.percentValue
+        perCorePercent = cpu?.perCore.map(\.percentValue)
+        chipName = chip.name
+        coreTypes = chip.coreTypes.allSatisfy { $0 == .unknown } ? nil : chip.coreTypes.map(\.rawValue)
+        coreCount = chip.logicalCoreCount
     }
 }
 
 private struct MemoryPayload: Encodable {
-    let totalBytes: UInt64
-    let usedBytes: UInt64
-    let freeBytes: UInt64
-    let availableBytes: UInt64
-    let activeBytes: UInt64
-    let inactiveBytes: UInt64
-    let wiredBytes: UInt64
-    let compressedBytes: UInt64
-    let speculativeBytes: UInt64
-    let usedPercent: Double
-    let freePercent: Double
-    let pageSizeBytes: UInt64
+    @Nullable var totalBytes: UInt64?
+    @Nullable var usedBytes: UInt64?
+    @Nullable var freeBytes: UInt64?
+    @Nullable var availableBytes: UInt64?
+    @Nullable var appMemoryBytes: UInt64?
+    @Nullable var cachedFilesBytes: UInt64?
+    @Nullable var activeBytes: UInt64?
+    @Nullable var inactiveBytes: UInt64?
+    @Nullable var wiredBytes: UInt64?
+    @Nullable var compressedBytes: UInt64?
+    @Nullable var speculativeBytes: UInt64?
+    @Nullable var swapUsedBytes: UInt64?
+    @Nullable var swapTotalBytes: UInt64?
+    @Nullable var usedPercent: Double?
+    @Nullable var availablePercent: Double?
+    @Nullable var pageSizeBytes: UInt64?
 
-    init(memory: MemorySnapshot) {
-        totalBytes = memory.total
-        usedBytes = memory.used
-        freeBytes = memory.free
-        availableBytes = memory.free + memory.inactive + memory.speculative
-        activeBytes = memory.active
-        inactiveBytes = memory.inactive
-        wiredBytes = memory.wired
-        compressedBytes = memory.compressed
-        speculativeBytes = memory.speculative
-        usedPercent = memory.usedPercent.percentValue
-        freePercent = memory.freePercent.percentValue
-        pageSizeBytes = memory.pageSize
+    init(_ memory: MemorySnapshot?) {
+        totalBytes = memory?.total
+        usedBytes = memory?.used
+        freeBytes = memory?.free
+        availableBytes = memory?.available
+        appMemoryBytes = memory?.appMemory
+        cachedFilesBytes = memory?.cachedFiles
+        activeBytes = memory?.active
+        inactiveBytes = memory?.inactive
+        wiredBytes = memory?.wired
+        compressedBytes = memory?.compressed
+        speculativeBytes = memory?.speculative
+        swapUsedBytes = memory?.swap?.used
+        swapTotalBytes = memory?.swap?.total
+        usedPercent = memory?.usedPercent.percentValue
+        availablePercent = memory?.availablePercent.percentValue
+        pageSizeBytes = memory?.pageSize
     }
 }
 
 private struct GPUPayload: Encodable {
-    let utilizationPercent: Double?
-    let rendererUtilizationPercent: Double?
-    let tilerUtilizationPercent: Double?
-    let memoryBytes: UInt64?
-    let coreCount: Int?
-    let model: String?
-    let status: String
-    let detail: String
-    let source: String
+    @Nullable var utilizationPercent: Double?
+    @Nullable var rendererUtilizationPercent: Double?
+    @Nullable var tilerUtilizationPercent: Double?
+    @Nullable var memoryBytes: UInt64?
+    @Nullable var coreCount: Int?
+    @Nullable var model: String?
+    let source = GPUSnapshot.source
 
-    init(gpu: GPUSnapshot) {
-        utilizationPercent = gpu.utilization?.percentValue
-        rendererUtilizationPercent = gpu.rendererUtilization?.percentValue
-        tilerUtilizationPercent = gpu.tilerUtilization?.percentValue
-        memoryBytes = gpu.memoryBytes
-        coreCount = gpu.coreCount
-        model = gpu.model
-        status = gpu.statusTitle
-        detail = gpu.detail
-        source = gpu.source
+    init(_ gpu: GPUSnapshot?) {
+        utilizationPercent = gpu?.utilization?.percentValue
+        rendererUtilizationPercent = gpu?.rendererUtilization?.percentValue
+        tilerUtilizationPercent = gpu?.tilerUtilization?.percentValue
+        memoryBytes = gpu?.memoryBytes
+        coreCount = gpu?.coreCount
+        model = gpu?.model
     }
 }
 
 private struct PressurePayload: Encodable {
-    let title: String
-    let detail: String
+    @Nullable var level: Int?
+    @Nullable var title: String?
+}
 
-    init(pressure: MemoryPressure) {
-        title = pressure.title
-        detail = pressure.detail
-    }
+private struct UptimePayload: Encodable {
+    @Nullable var sinceBootSeconds: Double?
+    @Nullable var awakeSeconds: Double?
+}
+
+private func fanPayload(
+    _ metric: Metric<FanSnapshot>,
+    diagnostics: FanDiagnostics,
+    includeSchemaVersion: Bool = false
+) -> MetricPayload<FansPayload> {
+    MetricPayload(
+        metric,
+        fields: FansPayload(
+            fans: Nullable(wrappedValue: metric.value?.fans.map(FanPayload.init)),
+            diagnostics: FanDiagnosticsPayload(diagnostics)
+        ),
+        includeSchemaVersion: includeSchemaVersion
+    )
+}
+
+private struct FansPayload: Encodable {
+    @Nullable var fans: [FanPayload]?
+    let diagnostics: FanDiagnosticsPayload
 }
 
 private struct FanPayload: Encodable {
-    let status: String
-    let speedsRpm: [Int]
-    let minSpeedsRpm: [Int]
-    let maxSpeedsRpm: [Int]
-    let rangePercent: Double
-    let rangeText: String
-    let rpmText: String
-    let source: String
-    let detail: String
-    let attemptedKeys: [String]
+    let index: Int
+    let rpm: Int
+    @Nullable var minRpm: Int?
+    @Nullable var maxRpm: Int?
+    let activity: String
+    @Nullable var rangePercent: Double?
 
-    init(fans: FanSnapshot) {
-        status = fans.statusTitle
-        speedsRpm = fans.speeds
-        minSpeedsRpm = fans.minSpeeds
-        maxSpeedsRpm = fans.maxSpeeds
-        rangePercent = fans.averageRangePercent.percentValue
-        rangeText = fans.rangeText
-        rpmText = fans.rpmText
-        source = fans.source
-        detail = fans.detail
-        attemptedKeys = fans.attemptedKeys
+    init(_ fan: FanReading) {
+        index = fan.index
+        rpm = fan.rpm
+        minRpm = fan.minimumRPM
+        maxRpm = fan.maximumRPM
+        activity = switch fan.activity {
+        case .stopped: "off"
+        case .atMinimum: "minimum"
+        case .spinning: "spinning"
+        }
+        rangePercent = fan.rangePercent?.percentValue
+    }
+}
+
+private struct FanDiagnosticsPayload: Encodable {
+    let source: String
+    let attemptedKeys: [String]
+    @Nullable var reportedFanCount: Int?
+
+    init(_ diagnostics: FanDiagnostics) {
+        source = diagnostics.source
+        attemptedKeys = diagnostics.attemptedKeys
+        reportedFanCount = diagnostics.reportedFanCount
     }
 }
 
 private struct AppsPayload: Encodable {
-    let topCpu: [AppPayload]
-    let topMemory: [AppPayload]
-    let topHeat: [AppPayload]
+    private static let snapshotAppLimit = 12
 
-    init(apps: AppUsageSnapshot) {
-        topCpu = apps.topCPU.map(AppPayload.init)
-        topMemory = apps.topMemory.map(AppPayload.init)
-        topHeat = apps.topHeat.map(AppPayload.init)
+    @Nullable var topCpu: [AppPayload]?
+    @Nullable var topMemory: [AppPayload]?
+    @Nullable var topImpact: [AppPayload]?
+    @Nullable var visibility: VisibilityPayload?
+    @Nullable var cpuWindowSeconds: Double?
+
+    init(_ apps: AppUsageSnapshot?) {
+        topCpu = apps?.cpuWindow == nil ? nil : apps?.topCPU.prefix(Self.snapshotAppLimit).map(AppPayload.init)
+        topMemory = apps?.topMemory.prefix(Self.snapshotAppLimit).map(AppPayload.init)
+        topImpact = apps?.cpuWindow == nil ? nil : apps?.topImpact.prefix(Self.snapshotAppLimit).map(AppPayload.init)
+        visibility = apps.map { VisibilityPayload($0.visibility) }
+        cpuWindowSeconds = apps?.cpuWindow?.rounded(toScale: 1000)
     }
 }
 
 private struct TopPayload: Encodable {
     let sort: String
-    let apps: [AppPayload]
+    @Nullable var apps: [AppPayload]?
+    @Nullable var visibility: VisibilityPayload?
+    @Nullable var cpuWindowSeconds: Double?
 }
 
 private struct AppPayload: Encodable {
     let name: String
-    let cpuPercent: Double
+    @Nullable var path: String?
+    let processCount: Int
+    @Nullable var cpuPercent: Double?
     let memoryBytes: UInt64
-    let heatScore: Double
+    @Nullable var impactScore: Double?
 
-    init(app: AppUsage) {
+    init(_ app: AppUsage) {
         name = app.name
-        cpuPercent = app.cpuPercent
+        path = app.path
+        processCount = app.processCount
+        cpuPercent = app.cpuPercent?.rounded(toScale: 10)
         memoryBytes = app.memoryBytes
-        heatScore = app.heatScore
+        impactScore = app.impactScore?.rounded(toScale: 10)
+    }
+}
+
+private struct VisibilityPayload: Encodable {
+    let accessibleProcessCount: Int
+    let inaccessibleProcessCount: Int
+    let totalProcessCount: Int
+    let scope: String
+
+    init(_ visibility: ProcessVisibility) {
+        accessibleProcessCount = visibility.accessibleProcessCount
+        inaccessibleProcessCount = visibility.inaccessibleProcessCount
+        totalProcessCount = visibility.totalProcessCount
+        scope = visibility.scope.rawValue
     }
 }
 
 private extension Double {
+    func rounded(toScale scale: Double) -> Double {
+        (self * scale).rounded() / scale
+    }
+
     var percentValue: Double {
         (self * 1000).rounded() / 10
     }

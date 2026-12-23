@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 enum MetricKind: String, CaseIterable, Identifiable {
     case cpu
@@ -12,13 +12,13 @@ enum MetricKind: String, CaseIterable, Identifiable {
         rawValue
     }
 
-    var shortTitle: String {
+    var title: String {
         switch self {
         case .cpu: "CPU"
-        case .memory: "MEM"
+        case .memory: "Memory"
         case .gpu: "GPU"
-        case .pressure: "PRES"
-        case .fans: "FAN"
+        case .pressure: "Pressure"
+        case .fans: "Fans"
         }
     }
 }
@@ -36,12 +36,16 @@ enum RefreshInterval: Double, CaseIterable, Identifiable {
         "\(Int(rawValue))s"
     }
 
-    var menuTitle: String {
+    var modeName: String {
         switch self {
-        case .live: "Live · 1s"
-        case .balanced: "Balanced · 5s"
-        case .quiet: "Quiet · 30s"
+        case .live: "Live"
+        case .balanced: "Balanced"
+        case .quiet: "Quiet"
         }
+    }
+
+    var title: String {
+        "\(modeName) · \(shortTitle)"
     }
 }
 
@@ -58,12 +62,14 @@ enum TopAppRowCount: Int, CaseIterable, Identifiable {
         "\(rawValue)"
     }
 
-    var menuTitle: String {
+    var title: String {
         "\(rawValue) Rows"
     }
 }
 
-final class DisplayPreferences: ObservableObject {
+@MainActor
+@Observable
+final class DisplayPreferences {
     static let shared = DisplayPreferences()
 
     private static let primaryMetricKey = "display.primaryMetric"
@@ -75,43 +81,45 @@ final class DisplayPreferences: ObservableObject {
     private static let defaultRefreshInterval: RefreshInterval = .balanced
     private static let defaultTopAppRows: TopAppRowCount = .standard
 
-    @Published var primaryMetric: MetricKind {
+    /// The menu bar metric. It is always a visible section.
+    private(set) var primaryMetric: MetricKind {
         didSet {
             defaults.set(primaryMetric.rawValue, forKey: Self.primaryMetricKey)
         }
     }
 
-    @Published private(set) var visibleSections: Set<MetricKind> {
+    private(set) var visibleSections: Set<MetricKind> {
         didSet {
             let rawValues = visibleSections.map(\.rawValue)
             defaults.set(rawValues, forKey: Self.visibleSectionsKey)
         }
     }
 
-    @Published var refreshInterval: RefreshInterval {
+    var refreshInterval: RefreshInterval {
         didSet {
             defaults.set(refreshInterval.rawValue, forKey: Self.refreshIntervalKey)
         }
     }
 
-    @Published var topAppRows: TopAppRowCount {
+    var topAppRows: TopAppRowCount {
         didSet {
             defaults.set(topAppRows.rawValue, forKey: Self.topAppRowsKey)
         }
     }
+
+    /// The open detail section. Not persisted. It lives here because the panel view is rebuilt on every open.
+    /// It starts on the menu bar metric, which is always visible.
+    var selectedSection: MetricKind
 
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
-        if let rawPrimary = defaults.string(forKey: Self.primaryMetricKey),
-           let metric = MetricKind(rawValue: rawPrimary)
-        {
-            primaryMetric = metric
-        } else {
-            primaryMetric = Self.defaultPrimaryMetric
-        }
+        let savedPrimary = defaults.string(forKey: Self.primaryMetricKey).flatMap(MetricKind.init(rawValue:))
+        let primary = savedPrimary ?? Self.defaultPrimaryMetric
+        primaryMetric = primary
+        selectedSection = primary
 
         if let rawSections = defaults.array(forKey: Self.visibleSectionsKey) as? [String] {
             let sections = Set(rawSections.compactMap(MetricKind.init(rawValue:)))
@@ -125,6 +133,18 @@ final class DisplayPreferences: ObservableObject {
 
         let savedRows = defaults.integer(forKey: Self.topAppRowsKey)
         topAppRows = TopAppRowCount(rawValue: savedRows) ?? Self.defaultTopAppRows
+
+        // Earlier versions could save a hidden menu bar metric. Property observers do not run here.
+        if !visibleSections.contains(primaryMetric) {
+            visibleSections.insert(primaryMetric)
+            defaults.set(visibleSections.map(\.rawValue), forKey: Self.visibleSectionsKey)
+        }
+    }
+
+    /// Also shows the metric's section, if it is hidden.
+    func setPrimaryMetric(_ metric: MetricKind) {
+        visibleSections.insert(metric)
+        primaryMetric = metric
     }
 
     func isVisible(_ section: MetricKind) -> Bool {
@@ -141,6 +161,10 @@ final class DisplayPreferences: ObservableObject {
         visibleSections.remove(section)
         if primaryMetric == section {
             primaryMetric = visibleSections.sortedByDisplayOrder.first ?? .cpu
+        }
+        // The next open of the panel must not flash the hidden section.
+        if selectedSection == section {
+            selectedSection = primaryMetric
         }
     }
 

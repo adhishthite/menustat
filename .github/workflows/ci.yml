@@ -14,7 +14,7 @@ concurrency:
 jobs:
   quality:
     name: Format / Lint / Build / Test
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 15
 
     steps:
@@ -32,9 +32,12 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          key: spm-macos26-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
           restore-keys: |
-            spm-${{ runner.os }}-
+            spm-macos26-${{ runner.arch }}-
+
+      - name: Verify SwiftPM lockfile
+        run: swift package resolve --only-use-versions-from-resolved-file
 
       - name: Install tooling
         run: |
@@ -49,8 +52,8 @@ jobs:
       - name: Lint
         run: make lint
 
-      - name: Strict build (warnings as errors)
-        run: make strict
+      - name: Build and test (warnings as errors)
+        run: swift test --parallel -Xswiftc -warnings-as-errors
 
-      - name: Unit tests
-        run: swift test --parallel
+      - name: Build release (warnings as errors)
+        run: swift build -c release -Xswiftc -warnings-as-errors

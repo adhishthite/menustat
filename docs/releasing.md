@@ -3,25 +3,32 @@
 MenuStat releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed, or
 manually from the **Release** workflow in GitHub Actions.
 
-The workflow builds, signs, notarizes, staples, verifies, and uploads:
+The workflow builds, signs, notarizes, staples, verifies, and publishes four
+versioned assets:
 
 - `MenuStat-X.Y.Z.dmg`
 - `MenuStat-X.Y.Z.zip`
-- `MenuStatCLI-X.Y.Z.zip`
-- `MenuStat-X.Y.Z-checksums.txt`
-- `MenuStat.dmg`
-- `MenuStat.zip`
-- `MenuStatCLI.zip`
-- `MenuStat-checksums.txt`
+- `menustat-X.Y.Z-macos-arm64.tar.gz`
+- `MenuStat-X.Y.Z-SHA256SUMS.txt`
 
-The versioned artifacts provide immutable release history. The stable artifacts
-are overwritten on each release so public links can always download the latest
-build via `releases/latest/download/MenuStat.dmg` and
-`releases/latest/download/MenuStatCLI.zip`.
+If a release for the tag already contains any of these versioned assets, the
+workflow refuses to publish it again. Bump to a new patch version and use a new
+tag. When an existing release has no versioned assets, the workflow uploads
+them without clobbering and can refresh its stable aliases.
 
-MenuStat is supported only on Apple Silicon Macs running macOS 13 or later. The
-release app includes an `x86_64` compatibility slice only so Intel Macs can show
-an unsupported-hardware alert and quit.
+Each release owns its own stable aliases: `MenuStat.dmg`, `MenuStat.zip`,
+`MenuStatCLI.zip`, and `MenuStat-checksums.txt`. GitHub's
+`releases/latest/download` URLs resolve those names on the newest release
+designated as latest. The aliases on older releases remain available by tag.
+
+The app and CLI require Apple Silicon and macOS 26 or later. The app bundle has
+`MenuStatApp` and `menustat` under `MenuStat.app/Contents/MacOS/`, plus
+`Contents/Resources/AppIcon.icns`. Local staging and signed release builds
+use the same layout, with `CFBundleExecutable` set to `MenuStatApp`. The
+workflow verifies the SwiftPM lockfile and runs the quality gate before signing.
+
+Run `make verify` locally to run the quality gate and smoke-test the signed
+staging bundle at `.build/bundle/MenuStat.app`. This leaves any running copy up.
 
 ## Required GitHub Configuration
 
@@ -79,33 +86,37 @@ Use a tag:
 ```bash
 git checkout main
 git pull --ff-only
-git tag v0.1.3
-git push origin v0.1.3
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 Or run the **Release** workflow manually with:
 
 ```text
-version: 0.1.3
+version: X.Y.Z
 build_number: optional
 ```
 
 ## Verify a Release
 
-After the workflow completes:
+After the workflow completes, download the versioned assets and check their digests.
 
 ```bash
-gh release view v0.1.3 --json assets,url,isDraft,isPrerelease
-gh release download v0.1.3 --pattern 'MenuStat-0.1.3.*' --dir /tmp/menustat-release-check
-gh release download v0.1.3 --pattern 'MenuStatCLI-0.1.3.zip' --dir /tmp/menustat-release-check
-shasum -a 256 /tmp/menustat-release-check/MenuStat-0.1.3.*
-shasum -a 256 /tmp/menustat-release-check/MenuStatCLI-0.1.3.zip
+version=X.Y.Z
+check_dir="$(mktemp -d)"
+gh release view "v$version" --json assets,url,isDraft,isPrerelease
+gh release download "v$version" --dir "$check_dir"
+(
+  cd "$check_dir"
+  shasum -a 256 -c "MenuStat-$version-SHA256SUMS.txt"
+  spctl --assess --type open --context context:primary-signature --verbose "MenuStat-$version.dmg"
+  mkdir cli
+  tar -xzf "menustat-$version-macos-arm64.tar.gz" -C cli
+  codesign --verify --strict --verbose=2 cli/menustat
+  cli/menustat snapshot --json --instant
+)
 ```
 
-The DMG should be Gatekeeper accepted and the extracted CLI should retain a valid Developer ID signature:
-
-```bash
-spctl --assess --type open --context context:primary-signature --verbose MenuStat-0.1.3.dmg
-unzip /tmp/menustat-release-check/MenuStatCLI-0.1.3.zip -d /tmp/menustat-cli-check
-codesign --verify --strict --verbose=2 /tmp/menustat-cli-check/menustat
-```
+The versioned tarball and stable CLI zip contain the same signed `menustat`
+binary. The zip is submitted to the Apple notary service. The tarball provides a
+versioned archive for scripts and package consumers.

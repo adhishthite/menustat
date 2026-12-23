@@ -14,16 +14,16 @@
   --surface-2: rgba(255, 255, 255, 0.06);
   --track: rgba(255, 255, 255, 0.08);
   --header-bg: rgba(7, 9, 11, 0.72);
-  --chip-bg: rgba(14, 18, 22, 0.86);
-  --glow: 0.13;
 
   /* metric accents, pulled from the app panel */
-  --cpu: #5b9dff;
-  --mem: #3fd06a;
-  --gpu: #a486ff;
-  --pres: #f5b73d;
-  --fan: #45d8e6;
+  --cpu: oklch(0.80 0.102 255);
+  --mem: oklch(0.80 0.130 150);
+  --gpu: oklch(0.80 0.126 305);
+  --pres: oklch(0.80 0.130 70);
+  --fan: oklch(0.80 0.130 210);
+  --critical: #FF8A80;
   --accent: var(--mem);
+  --accent-ink: #04130a;
 
   --display: var(--font-display), "Helvetica Neue", sans-serif;
   --mono: var(--font-mono), "SF Mono", "Menlo", monospace;
@@ -49,15 +49,14 @@
   --surface-2: rgba(10, 30, 20, 0.055);
   --track: rgba(10, 30, 20, 0.1);
   --header-bg: rgba(244, 246, 245, 0.78);
-  --chip-bg: rgba(255, 255, 255, 0.92);
-  --glow: 0.16;
 
-  /* slightly deepened accents for contrast on light */
-  --cpu: #2f73e8;
-  --mem: #18ab48;
-  --gpu: #7c4ff0;
-  --pres: #cf8d10;
-  --fan: #0fa6b8;
+  --cpu: oklch(0.48 0.150 255);
+  --mem: oklch(0.48 0.132 150);
+  --gpu: oklch(0.48 0.150 305);
+  --pres: oklch(0.48 0.104 70);
+  --fan: oklch(0.48 0.083 210);
+  --critical: #C01B12;
+  --accent-ink: #ffffff;
 
   --shadow: 0 40px 110px rgba(15, 30, 22, 0.18);
 
@@ -212,9 +211,8 @@ code {
 }
 
 .navCta {
-  color: var(--ink) !important;
+  color: var(--accent-ink) !important;
   background: var(--accent);
-  color: #04130a !important;
   padding: 9px 16px;
   border-radius: 8px;
   font-weight: 700;
@@ -301,16 +299,22 @@ code {
   letter-spacing: -0.005em;
 }
 
-/* live telemetry strip */
+/* Simulated telemetry */
 .telemetry {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 14px;
-  margin-top: 38px;
+  margin: 38px 0 0;
   padding: 18px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-1);
+  background: var(--panel-2);
+}
+
+.telemetryCaption {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font: 500 12px var(--mono);
 }
 
 .tChan {
@@ -323,12 +327,13 @@ code {
 .tChan[data-tone="gpu"] { --tone: var(--gpu); }
 .tChan[data-tone="pres"] { --tone: var(--pres); }
 .tChan[data-tone="fan"] { --tone: var(--fan); }
+.tChan[data-pressure="Normal"] { --tone: var(--mem); }
+.tChan[data-pressure="Critical"] { --tone: var(--critical); }
 
 .tHead {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .tLabel {
@@ -336,7 +341,7 @@ code {
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.1em;
-  color: var(--muted-2);
+  color: var(--muted);
 }
 
 .tValue {
@@ -445,9 +450,8 @@ code {
   position: relative;
   z-index: 1;
   width: min(100%, 520px);
-  border-radius: 8px;
-  border: 1px solid var(--line-2);
-  background: #050608;
+  border-radius: 12px;
+  background: transparent;
   box-shadow: var(--shadow);
   overflow: hidden;
   transition: transform 0.4s ease;
@@ -461,61 +465,18 @@ code {
   width: 100%;
 }
 
-.floatChip {
-  position: absolute;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink);
-  padding: 9px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--line-2);
-  background: var(--chip-bg);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+.panelFrame .panelImageLight,
+[data-theme="light"] .panelFrame .panelImageDark {
+  display: none;
 }
 
-.chipDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cpu);
-  box-shadow: 0 0 8px var(--cpu);
-}
-
-.chipA {
-  top: 12%;
-  left: -6%;
-  animation: float 6s ease-in-out infinite;
-}
-
-.chipB {
-  bottom: 14%;
-  right: -7%;
-  animation: float 6s ease-in-out infinite 1.5s;
-}
-
-.chipB .chipDot {
-  background: var(--fan);
-  box-shadow: 0 0 8px var(--fan);
+[data-theme="light"] .panelFrame .panelImageLight {
+  display: block;
 }
 
 /* ── Section heads ────────────────────────────────────── */
 .sectionHead {
   max-width: 640px;
-}
-
-.kicker {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--accent);
 }
 
 .sectionHead h2,
@@ -593,7 +554,7 @@ code {
   color: var(--tone);
   padding: 5px 10px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent);
 }
 
@@ -735,10 +696,6 @@ code {
   line-height: 1.5;
 }
 
-.closingInner .kicker {
-  display: block;
-}
-
 /* ── Footer ───────────────────────────────────────────── */
 .footer {
   display: flex;
@@ -782,15 +739,6 @@ code {
   }
 }
 
-@keyframes float {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-10px);
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .heroCopy {
     animation: rise 600ms ease-out both;
@@ -813,8 +761,7 @@ code {
 
 @media (prefers-reduced-motion: reduce) {
   .pulse,
-  .howPulse,
-  .floatChip {
+  .howPulse {
     animation: none !important;
   }
 }
@@ -829,9 +776,6 @@ code {
   .product {
     order: -1;
     overflow: clip;
-  }
-  .floatChip {
-    display: none;
   }
   .metricGrid,
   .how {
