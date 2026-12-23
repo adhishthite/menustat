@@ -39,7 +39,10 @@ struct SettingsView: View {
     /// A grid, so the labels and the popups each share one leading edge.
     private var pickers: some View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-            pickerRow("Menu-bar metric", selection: Binding(get: { preferences.primaryMetric }, set: preferences.setPrimaryMetric)) {
+            pickerRow(
+                "Menu-bar metric",
+                selection: Binding(get: { preferences.primaryMetric }, set: { preferences.setPrimaryMetric($0) })
+            ) {
                 ForEach(MetricKind.allCases) { metric in
                     Text(metric.title).tag(metric)
                 }
