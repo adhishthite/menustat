@@ -1,6 +1,6 @@
 # MenuStat
 
-MenuStat monitors CPU, unified memory, GPU, kernel memory pressure, fans, and app usage from the macOS menu bar and terminal. Version 0.5.0 requires **Apple Silicon (M1 or later) and macOS 26 or later**.
+MenuStat monitors CPU, unified memory, GPU, kernel memory pressure, fans, and app usage from the macOS menu bar and terminal. MenuStat 0.5 and later require **Apple Silicon (M1 or later) and macOS 26 or later**.
 
 [Website](https://menustat.adhishthite.vercel.app/) · [Download the app](https://github.com/adhishthite/menustat/releases/latest/download/MenuStat.dmg) · [Download the CLI](https://github.com/adhishthite/menustat/releases/latest/download/MenuStatCLI.zip)
 

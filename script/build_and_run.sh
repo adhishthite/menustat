@@ -81,7 +81,7 @@ STAGING_BUNDLE="$STAGING_DIR/$APP_NAME.app"
 if [[ -z "${MARKETING_VERSION:-}" ]]; then
   MARKETING_VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)"
 fi
-MARKETING_VERSION="${MARKETING_VERSION:-0.5.0}"
+MARKETING_VERSION="${MARKETING_VERSION:-0.5.1}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 build_bundle_products
