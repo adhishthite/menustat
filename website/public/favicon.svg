@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <!-- Smoked Liquid Glass base -->
+    <linearGradient id="glass-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2c333e"/>
+      <stop offset="45%" stop-color="#171b22"/>
+      <stop offset="100%" stop-color="#0f1217"/>
+    </linearGradient>
+
+    <!-- Outer specular rim -->
+    <linearGradient id="glass-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="30%" stop-color="#9aa8bd" stop-opacity="0.22"/>
+      <stop offset="70%" stop-color="#4b5563" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.4"/>
+    </linearGradient>
+
+    <!-- Diagonal glass sheen -->
+    <linearGradient id="glass-sheen" x1="0" y1="0" x2="0.65" y2="0.7">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Tube liquid gradients -->
+    <linearGradient id="liq-cpu" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5da2ff"/>
+      <stop offset="55%" stop-color="#2673ff"/>
+      <stop offset="100%" stop-color="#154be0"/>
+    </linearGradient>
+    <linearGradient id="liq-mem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4ef2b1"/>
+      <stop offset="55%" stop-color="#14d489"/>
+      <stop offset="100%" stop-color="#089c63"/>
+    </linearGradient>
+    <linearGradient id="liq-gpu" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#bc94ff"/>
+      <stop offset="55%" stop-color="#8b54f8"/>
+      <stop offset="100%" stop-color="#642cd8"/>
+    </linearGradient>
+    <linearGradient id="liq-prs" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffc957"/>
+      <stop offset="55%" stop-color="#f79616"/>
+      <stop offset="100%" stop-color="#d66700"/>
+    </linearGradient>
+    <linearGradient id="liq-fan" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6ef2ff"/>
+      <stop offset="55%" stop-color="#19d4f5"/>
+      <stop offset="100%" stop-color="#069bc4"/>
+    </linearGradient>
+
+    <!-- Clip paths for each glass capsule -->
+    <clipPath id="clip-1"><rect x="10.5" y="19" width="6.6" height="27" rx="3.3"/></clipPath>
+    <clipPath id="clip-2"><rect x="19.6" y="12.5" width="6.6" height="27" rx="3.3"/></clipPath>
+    <clipPath id="clip-3"><rect x="28.7" y="20.5" width="6.6" height="25.5" rx="3.3"/></clipPath>
+    <clipPath id="clip-4"><rect x="37.8" y="26.5" width="6.6" height="25" rx="3.3"/></clipPath>
+    <clipPath id="clip-5"><rect x="46.9" y="19" width="6.6" height="27" rx="3.3"/></clipPath>
+
+    <clipPath id="squircle">
+      <rect x="2" y="2" width="60" height="60" rx="14.5"/>
+    </clipPath>
+
+    <filter id="glow" x="-35%" y="-25%" width="170%" height="150%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Squircle container -->
+  <g clip-path="url(#squircle)">
+    <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#glass-bg)"/>
+    <!-- Inner subtle bevel -->
+    <rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <!-- Diagonal glass reflection -->
+    <path d="M2 2 H42 L2 44 Z" fill="url(#glass-sheen)"/>
+  </g>
+
+  <!-- Outer rim stroke -->
+  <rect x="2.5" y="2.5" width="59" height="59" rx="14" fill="none" stroke="url(#glass-rim)" stroke-width="1.25"/>
+
+  <!-- Subtle ambient colored glow behind tubes -->
+  <g filter="url(#glow)" opacity="0.55">
+    <rect x="11.3" y="25" width="5" height="20" rx="2.5" fill="#2673ff"/>
+    <rect x="20.4" y="18.5" width="5" height="20" rx="2.5" fill="#14d489"/>
+    <rect x="29.5" y="26" width="5" height="19" rx="2.5" fill="#8b54f8"/>
+    <rect x="38.6" y="32" width="5" height="18.5" rx="2.5" fill="#f79616"/>
+    <rect x="47.7" y="25" width="5" height="20" rx="2.5" fill="#19d4f5"/>
+  </g>
+
+  <!-- Tube 1: CPU (Blue) -->
+  <g>
+    <rect x="10.5" y="19" width="6.6" height="27" rx="3.3" fill="#2e7bff" fill-opacity="0.16"/>
+    <g clip-path="url(#clip-1)">
+      <rect x="10.5" y="24.5" width="6.6" height="21.5" fill="url(#liq-cpu)"/>
+      <ellipse cx="13.8" cy="24.7" rx="3.1" ry="1.1" fill="#a8d0ff" fill-opacity="0.85"/>
+    </g>
+    <rect x="10.85" y="19.35" width="5.9" height="26.3" rx="2.95" fill="none" stroke="#9ec5ff" stroke-opacity="0.55" stroke-width="0.7"/>
+  </g>
+
+  <!-- Tube 2: Memory (Emerald) -->
+  <g>
+    <rect x="19.6" y="12.5" width="6.6" height="27" rx="3.3" fill="#14d489" fill-opacity="0.16"/>
+    <g clip-path="url(#clip-2)">
+      <rect x="19.6" y="18" width="6.6" height="21.5" fill="url(#liq-mem)"/>
+      <ellipse cx="22.9" cy="18.2" rx="3.1" ry="1.1" fill="#a8ffe0" fill-opacity="0.85"/>
+    </g>
+    <rect x="19.95" y="12.85" width="5.9" height="26.3" rx="2.95" fill="none" stroke="#9ef5d2" stroke-opacity="0.55" stroke-width="0.7"/>
+  </g>
+
+  <!-- Tube 3: GPU (Violet) -->
+  <g>
+    <rect x="28.7" y="20.5" width="6.6" height="25.5" rx="3.3" fill="#8b54f8" fill-opacity="0.16"/>
+    <g clip-path="url(#clip-3)">
+      <rect x="28.7" y="25.8" width="6.6" height="20.2" fill="url(#liq-gpu)"/>
+      <ellipse cx="32" cy="26" rx="3.1" ry="1.1" fill="#dfd0ff" fill-opacity="0.85"/>
+    </g>
+    <rect x="29.05" y="20.85" width="5.9" height="24.8" rx="2.95" fill="none" stroke="#cfb8ff" stroke-opacity="0.55" stroke-width="0.7"/>
+  </g>
+
+  <!-- Tube 4: Pressure (Amber) -->
+  <g>
+    <rect x="37.8" y="26.5" width="6.6" height="25" rx="3.3" fill="#f79616" fill-opacity="0.16"/>
+    <g clip-path="url(#clip-4)">
+      <rect x="37.8" y="31.5" width="6.6" height="20" fill="url(#liq-prs)"/>
+      <ellipse cx="41.1" cy="31.7" rx="3.1" ry="1.1" fill="#ffe49e" fill-opacity="0.85"/>
+    </g>
+    <rect x="38.15" y="26.85" width="5.9" height="24.3" rx="2.95" fill="none" stroke="#ffd585" stroke-opacity="0.55" stroke-width="0.7"/>
+  </g>
+
+  <!-- Tube 5: Fans (Cyan) -->
+  <g>
+    <rect x="46.9" y="19" width="6.6" height="27" rx="3.3" fill="#19d4f5" fill-opacity="0.16"/>
+    <g clip-path="url(#clip-5)">
+      <rect x="46.9" y="24.5" width="6.6" height="21.5" fill="url(#liq-fan)"/>
+      <ellipse cx="50.2" cy="24.7" rx="3.1" ry="1.1" fill="#b8f7ff" fill-opacity="0.85"/>
+    </g>
+    <rect x="47.25" y="19.35" width="5.9" height="26.3" rx="2.95" fill="none" stroke="#9ef0ff" stroke-opacity="0.55" stroke-width="0.7"/>
+  </g>
+</svg>

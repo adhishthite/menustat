@@ -1,55 +1,49 @@
-import type { Metadata } from "next";
-import { Bricolage_Grotesque, JetBrains_Mono } from "next/font/google";
-import Script from "next/script";
 import { Analytics } from "@vercel/analytics/next";
+import type { Metadata, Viewport } from "next";
+import { Archivo } from "next/font/google";
 import "./globals.css";
 
-const display = Bricolage_Grotesque({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-display",
-  display: "swap"
-});
+const archivo = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-archivo", display: "swap" });
 
-const mono = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-mono",
-  display: "swap"
-});
-
-const siteUrl = "https://menustat.adhishthite.vercel.app";
-const title = "MenuStat | Apple Silicon menu-bar monitor";
+const title = "MenuStat: know why the fans came on";
+const description =
+  "A native macOS menu bar monitor for CPU, memory, GPU, memory pressure and fans, with a companion CLI. Free, open source, and made for Apple Silicon.";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://menustat.adhishthite.vercel.app"),
   title,
-  description:
-    "Monitor CPU, unified memory, GPU, kernel memory pressure, and fan RPM from the menu bar or terminal. Requires Apple Silicon and macOS 26 or later.",
-  metadataBase: new URL(siteUrl),
-  alternates: { canonical: "/" },
-  openGraph: {
-    title,
-    url: "/",
-    description:
-      "CPU, memory, GPU, pressure, and fans in a fast native macOS menu-bar panel. Built for Apple Silicon.",
-    images: ["/menustat-panel.png"]
-  }
+  description,
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+      { url: "/app-icon.png", type: "image/png", sizes: "512x512" }
+    ],
+    shortcut: "/favicon.svg",
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }]
+  },
+  openGraph: { title, description, type: "website", images: [{ url: "/menustat-panel.png", width: 1280, height: 1440, alt: "MenuStat panel" }] },
+  twitter: { card: "summary", title, description, images: ["/app-icon.png"] }
 };
 
-export default function RootLayout({
-  children
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export const viewport: Viewport = {
+  colorScheme: "light dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" }
+  ]
+};
+
+// Runs before first paint, so a saved appearance never flashes.
+const applyTheme = `try{var t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${display.variable} ${mono.variable}`}
-      suppressHydrationWarning
-    >
+    <html lang="en" className={archivo.variable} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: applyTheme }} />
+      </head>
       <body>
-        {/* Set theme before first paint to avoid a flash of the wrong theme. */}
-        <Script src="/theme-init.js" strategy="beforeInteractive" />
         {children}
         <Analytics />
       </body>
