@@ -15,8 +15,11 @@ require_supported_platform() {
 }
 
 build_bundle_products() {
-  swift build -c release --product "$APP_EXECUTABLE_NAME" >&2
-  swift build -c release --product "$CLI_NAME" >&2
+  # `make verify` passes the flags `make strict` used. Different flags force a full recompile.
+  local -a flags=()
+  read -ra flags <<<"${SWIFT_BUILD_FLAGS:-}"
+  swift build -c release ${flags[@]+"${flags[@]}"} --product "$APP_EXECUTABLE_NAME" >&2
+  swift build -c release ${flags[@]+"${flags[@]}"} --product "$CLI_NAME" >&2
 }
 
 write_info_plist() {

@@ -57,7 +57,7 @@ logs: ## Launch and stream os_log output
 
 .PHONY: verify
 verify: check ## Run the quality gate and smoke-test the staging bundle
-	$(SCRIPT) bundle
+	SWIFT_BUILD_FLAGS="$(STRICT_FLAGS)" $(SCRIPT) bundle
 	./script/smoke_test.sh .build/bundle/MenuStat.app
 
 ## ---------------------------------------------------------------------------
@@ -86,8 +86,10 @@ typecheck: ## Type-check only (no codegen/link) — Swift's nearest mypy/tsc equ
 	$(SWIFT) build -Xswiftc -typecheck $(STRICT_FLAGS) 2>/dev/null || \
 	$(SWIFT) build $(STRICT_FLAGS)
 
+# Debug tests and release builds invalidate each other in .build, so `strict` runs last and
+# `verify` can bundle its output without a second release compile.
 .PHONY: check
-check: format-check lint strict test ## Full quality gate: format + lint + strict build + tests
+check: format-check lint test strict ## Full quality gate: format + lint + strict build + tests
 
 .PHONY: fix
 fix: format lint-fix ## Auto-fix everything that's auto-fixable

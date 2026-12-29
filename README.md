@@ -80,7 +80,7 @@ MenuStat.app/
 | Target | Behavior |
 |---|---|
 | `make build` / `make release` | Compile debug or optimized products. |
-| `make check` | Check formatting, lint, build release with warnings as errors, and run tests. |
+| `make check` | Check formatting, lint, run tests, and build release with warnings as errors. |
 | `make verify` | Run `make check`, build and sign `.build/bundle/MenuStat.app`, and smoke-test its metadata, signature, and CLI. A running app stays up. |
 | `make run` / `make debug` / `make logs` | Build and sign a fresh bundle, stop verified MenuStat instances, replace the root bundle, then launch it, run under LLDB, or stream its logs. |
 | `make kill` | Ask verified MenuStat instances to quit and wait up to five seconds. |
